@@ -1,1 +1,1 @@
-{"root":["./src/app.tsx","./src/main.tsx","./src/components/routearc.tsx","./src/components/starfield.tsx","./src/lib/types.ts","./src/pages/dasboard.tsx","./src/pages/landing.tsx","./vite.config.ts"],"version":"5.9.3"}
+{"root":["./src/app.tsx","./src/main.tsx","./src/components/starfield.tsx","./src/components/ui/3d-globe.tsx","./src/components/ui/globe.tsx","./src/components/ui/scroll-globe.tsx","./src/lib/globe-markers.ts","./src/lib/types.ts","./src/lib/utils.ts","./src/pages/dasboard.tsx","./src/pages/landing.tsx","./vite.config.ts"],"version":"5.9.3"}
