@@ -11,9 +11,10 @@ import {
   GlassSlider,
   GlassSwitch,
 } from '@zakisheriff/liquid-glass'
-import AeroLogo from '@/components/AeroLogo'
 import Starfield from '@/components/Starfield'
+import { airlineFromCallsign } from '@/lib/airlines'
 import { createFlights, filterFlights, statusColor, telemetry } from '@/lib/flights'
+import { extrapolate, filterLive, useFlightInfo, useLiveAircraft, type InfoState } from '@/lib/live'
 import { defaultFilters, type Filters, type FlightStatus, type GlobeMode } from '@/lib/types'
 import type { GlobeSkin } from '@/components/FlightGlobe'
 
@@ -31,6 +32,9 @@ const statusLabel = (s: FlightStatus | 'all') =>
   s === 'all' ? 'Any status' : s[0].toUpperCase() + s.slice(1)
 
 const formatEta = (min: number) => `${Math.floor(min / 60)}h ${String(min % 60).padStart(2, '0')}m`
+const clock = (iso: string | null) =>
+  iso ? new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--:--'
+const titleCase = (s: string) => s[0].toUpperCase() + s.slice(1)
 
 const GlobeIcon = () => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-5 w-5">
@@ -66,6 +70,59 @@ const FilterIcon = () => (
   </svg>
 )
 
+const Stat = ({ k, v }: { k: string; v: string }) => (
+  <div className="rounded-xl border border-white/10 bg-white/5 px-3 py-2">
+    <dt className="text-xs text-mist">{k}</dt>
+    <dd className="font-semibold text-foreground">{v}</dd>
+  </div>
+)
+
+// Schedule + status block for a live aircraft (data comes from our server, which calls aviationstack).
+function ScheduleBlock({ info }: { info: InfoState }) {
+  if (info.kind === 'idle') return null
+  if (info.kind === 'loading') return <p className="text-xs text-mist">Looking up schedule…</p>
+  if (info.kind !== 'ok') {
+    const msg = {
+      none: 'No schedule found for this callsign (private, cargo or military flights often have none).',
+      unconfigured: 'Schedule lookup is not configured on the server yet.',
+      quota: 'Schedule lookups are paused: the monthly provider limit is used up.',
+      error: 'Schedule lookup is temporarily unavailable.',
+    }[info.kind]
+    return <p className="text-xs text-mist">{msg}</p>
+  }
+  const d = info.data
+  return (
+    <div className="space-y-2 rounded-2xl border border-white/10 bg-white/5 p-3">
+      <div className="flex items-center justify-between text-xs text-mist">
+        <span>{d.flightIata ?? 'Schedule'}</span>
+        <span className="rounded-full bg-white/10 px-2 py-0.5 text-foreground">{titleCase(d.status)}</span>
+      </div>
+      <div className="flex items-center justify-between text-sm">
+        <span>
+          <strong className="text-foreground">{d.from.iata ?? '---'}</strong>
+          <span className="block text-xs text-mist">{clock(d.from.actual ?? d.from.estimated ?? d.from.scheduled)}</span>
+        </span>
+        <span className="text-mist">→</span>
+        <span className="text-right">
+          <strong className="text-foreground">{d.to.iata ?? '---'}</strong>
+          <span className="block text-xs text-mist">{clock(d.to.estimated ?? d.to.scheduled)}</span>
+        </span>
+      </div>
+      <p className="text-xs text-mist">
+        {d.from.airport ?? ''} → {d.to.airport ?? ''}
+      </p>
+      {(d.to.delayMin || d.from.delayMin) && (
+        <p className="text-xs text-amber">Delayed {d.to.delayMin ?? d.from.delayMin} min</p>
+      )}
+      <p className="text-xs text-mist">
+        {[d.from.terminal && `Dep terminal ${d.from.terminal}`, d.from.gate && `gate ${d.from.gate}`, d.aircraft.registration]
+          .filter(Boolean)
+          .join(' · ')}
+      </p>
+    </div>
+  )
+}
+
 export default function Dashboard() {
   const navigate = useNavigate()
   const [modeIndex, setModeIndex] = useState(0)
@@ -82,19 +139,38 @@ export default function Dashboard() {
   const mode = modes[modeIndex]
   const set = <K extends keyof Filters>(k: K, v: Filters[K]) => setF((p) => ({ ...p, [k]: v }))
 
-  // Demo flights (replaced by live data in Phase 3).
-  const allFlights = useMemo(() => createFlights(), [])
-  const visible = useMemo(() => filterFlights(allFlights, f), [allFlights, f])
-  const selected = useMemo(() => allFlights.find((x) => x.id === selectedId) ?? null, [allFlights, selectedId])
-  const filtersActive = f.from !== '' || f.to !== '' || f.query !== '' || f.status !== 'all' || f.airline !== 'all'
+  // Live data from our server; if the server is unreachable we fall back to the demo simulation.
+  const live = useLiveAircraft()
+  const isLive = live.status === 'live' && live.snapshot !== null
+  const isDemo = live.status === 'offline'
 
-  // Telemetry refreshes once a second while a flight is selected (the globe itself animates every frame).
+  const allFlights = useMemo(() => createFlights(), [])
+  const demoVisible = useMemo(() => (isDemo ? filterFlights(allFlights, f) : []), [isDemo, allFlights, f])
+  const liveAll = live.snapshot?.aircraft
+  const liveVisible = useMemo(() => (liveAll ? filterLive(liveAll, f.query) : []), [liveAll, f.query])
+
+  const demoSelected = useMemo(() => (isDemo ? allFlights.find((x) => x.id === selectedId) ?? null : null), [isDemo, allFlights, selectedId])
+  const liveSelected = useMemo(() => (liveAll ? liveAll.find((a) => a.id === selectedId) ?? null : null), [liveAll, selectedId])
+
+  const info = useFlightInfo(isLive && liveSelected?.callsign ? liveSelected.callsign : null)
+
+  const filtersActive = isLive
+    ? f.query !== ''
+    : f.from !== '' || f.to !== '' || f.query !== '' || f.status !== 'all' || f.airline !== 'all'
+
+  // Telemetry refreshes while something is selected; the globe itself animates every frame.
+  const hasSelection = Boolean(demoSelected || liveSelected)
   useEffect(() => {
-    if (!selected) return
-    const id = setInterval(() => setNow(Date.now()), 1000)
+    const id = setInterval(() => setNow(Date.now()), hasSelection ? 1000 : 5000)
     return () => clearInterval(id)
-  }, [selected])
-  const tel = selected ? telemetry(selected, now) : null
+  }, [hasSelection])
+
+  const demoTel = demoSelected ? telemetry(demoSelected, now) : null
+  const liveTel =
+    liveSelected && live.snapshot
+      ? { ...extrapolate(liveSelected, now / 1000 - live.snapshot.time) }
+      : null
+  const ageSec = live.snapshot ? Math.max(0, Math.round(now / 1000 - live.snapshot.time)) : 0
 
   const resetAll = () => {
     setF(defaultFilters)
@@ -115,6 +191,26 @@ export default function Dashboard() {
     if (idx === 1) setSheetView('search')
     if (idx === 2) setSheetView('details')
   }
+
+  const badge = isLive ? (
+    <span className="flex items-center gap-1.5 text-xs text-mist">
+      <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
+      <strong className="text-foreground">LIVE</strong> · updated {ageSec < 90 ? `${ageSec}s` : `${Math.round(ageSec / 60)}m`} ago
+    </span>
+  ) : isDemo ? (
+    <span className="flex items-center gap-1.5 text-xs text-mist">
+      <span className="h-2 w-2 rounded-full bg-amber" />
+      <strong className="text-foreground">DEMO</strong> · live server offline
+    </span>
+  ) : (
+    <span className="text-xs text-mist">Connecting to live data…</span>
+  )
+
+  const listed = isLive
+    ? liveVisible.slice(0, 6).map((a) => ({ id: a.id, title: a.callsign || a.id, sub: airlineFromCallsign(a.callsign) ?? '', color: '#ffb020' }))
+    : demoVisible.slice(0, 6).map((x) => ({ id: x.id, title: x.callsign, sub: `${x.from.iata} → ${x.to.iata}`, color: statusColor[x.status] }))
+  const total = isLive ? liveAll!.length : allFlights.length
+  const shown = isLive ? liveVisible.length : demoVisible.length
 
   const filterControls = (
     <div className="space-y-3.5">
@@ -156,17 +252,21 @@ export default function Dashboard() {
       <GlassInput
         type="search"
         intensity={4}
-        placeholder="Flight number (e.g. AI306)"
+        placeholder="Callsign (e.g. AIC306)"
         value={f.query}
         onChange={(e) => set('query', e.target.value)}
         onClear={() => set('query', '')}
-        aria-label="Flight number"
+        aria-label="Callsign or flight number"
       />
 
+      {isLive && (f.from !== '' || f.to !== '' || f.status !== 'all') && (
+        <p className="text-xs text-amber">
+          Route and status search arrives in Phase 4. Live mode currently filters by callsign.
+        </p>
+      )}
+
       <div className="flex items-center justify-between text-xs text-mist">
-        <span>
-          Status: <strong className="text-foreground">{statusLabel(f.status)}</strong>
-        </span>
+        {badge}
         <GlassButton variant="clear" size="sm" onClick={resetAll}>
           Clear
         </GlassButton>
@@ -174,24 +274,22 @@ export default function Dashboard() {
 
       <div className="border-t border-white/10 pt-3">
         <p className="mb-2 text-xs text-mist">
-          {visible.length} of {allFlights.length} flights <span className="text-mist/60">(demo data)</span>
+          {shown.toLocaleString()} of {total.toLocaleString()} {isLive ? 'aircraft' : 'flights'}
         </p>
         {filtersActive && (
-          <div className="space-y-1.5">
-            {visible.slice(0, 6).map((x) => (
+          <div className="max-h-52 space-y-1.5 overflow-y-auto">
+            {listed.map((x) => (
               <button
                 key={x.id}
                 onClick={() => handleSelect(x.id)}
                 className="flex w-full items-center justify-between rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-left text-xs hover:bg-white/10"
               >
-                <span className="font-semibold text-foreground">{x.callsign}</span>
-                <span className="text-mist">
-                  {x.from.iata} → {x.to.iata}
-                </span>
-                <span className="h-2 w-2 rounded-full" style={{ background: statusColor[x.status] }} />
+                <span className="font-semibold text-foreground">{x.title}</span>
+                <span className="text-mist">{x.sub}</span>
+                <span className="h-2 w-2 rounded-full" style={{ background: x.color }} />
               </button>
             ))}
-            {visible.length === 0 && <p className="text-xs text-mist">No flights match these filters.</p>}
+            {shown === 0 && <p className="text-xs text-mist">No flights match these filters.</p>}
           </div>
         )}
       </div>
@@ -230,64 +328,75 @@ export default function Dashboard() {
     <div className="space-y-3">
       <div className="flex items-center justify-between">
         <h2 className="font-display text-base font-bold">Flight details</h2>
-        {selected && (
+        {hasSelection && (
           <GlassButton variant="clear" size="sm" onClick={() => setSelectedId(null)}>
             Clear
           </GlassButton>
         )}
       </div>
-      {selected && tel ? (
+
+      {liveSelected && liveTel ? (
+        <div className="space-y-3">
+          <div className="rounded-2xl border border-white/10 bg-white/5 p-3">
+            <p className="font-display text-lg font-bold text-foreground">{liveSelected.callsign || liveSelected.id}</p>
+            <p className="text-xs text-mist">{airlineFromCallsign(liveSelected.callsign) ?? 'Airline unknown'} · ICAO24 {liveSelected.id}</p>
+          </div>
+          <ScheduleBlock info={info} />
+          <dl className="grid grid-cols-2 gap-2 text-sm">
+            <Stat k="Altitude" v={`${Math.round(liveSelected.altM * 3.28084).toLocaleString()} ft`} />
+            <Stat k="Speed" v={`${Math.round(liveSelected.velMs * 1.94384)} kt`} />
+            <Stat k="Heading" v={`${Math.round(liveSelected.track)}°`} />
+            <Stat k="Vertical" v={`${Math.round(liveSelected.vrMs * 196.85).toLocaleString()} fpm`} />
+          </dl>
+          <p className="text-xs text-mist">
+            {liveTel.lat.toFixed(2)}°, {liveTel.lng.toFixed(2)}° · ADS-B via OpenSky, position projected between updates.
+          </p>
+        </div>
+      ) : demoSelected && demoTel ? (
         <div className="space-y-3">
           <div className="rounded-2xl border border-white/10 bg-white/5 p-3">
             <div className="flex items-center justify-between">
-              <p className="font-display text-lg font-bold text-foreground">{selected.callsign}</p>
+              <p className="font-display text-lg font-bold text-foreground">{demoSelected.callsign}</p>
               <span
                 className="rounded-full px-2.5 py-0.5 text-xs font-medium text-black"
-                style={{ background: statusColor[selected.status] }}
+                style={{ background: statusColor[demoSelected.status] }}
               >
-                {statusLabel(selected.status)}
+                {statusLabel(demoSelected.status)}
               </span>
             </div>
-            <p className="text-xs text-mist">{selected.airlineName}</p>
+            <p className="text-xs text-mist">{demoSelected.airlineName}</p>
           </div>
 
           <div className="rounded-2xl border border-white/10 bg-white/5 p-3">
             <div className="flex items-center justify-between text-sm">
               <span>
-                <strong className="text-foreground">{selected.from.iata}</strong>
-                <span className="block text-xs text-mist">{selected.from.city}</span>
+                <strong className="text-foreground">{demoSelected.from.iata}</strong>
+                <span className="block text-xs text-mist">{demoSelected.from.city}</span>
               </span>
               <span className="text-mist">→</span>
               <span className="text-right">
-                <strong className="text-foreground">{selected.to.iata}</strong>
-                <span className="block text-xs text-mist">{selected.to.city}</span>
+                <strong className="text-foreground">{demoSelected.to.iata}</strong>
+                <span className="block text-xs text-mist">{demoSelected.to.city}</span>
               </span>
             </div>
             <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/10">
-              <div className="h-full rounded-full bg-primary" style={{ width: `${Math.round(tel.t * 100)}%` }} />
+              <div className="h-full rounded-full bg-primary" style={{ width: `${Math.round(demoTel.t * 100)}%` }} />
             </div>
           </div>
 
           <dl className="grid grid-cols-2 gap-2 text-sm">
-            {[
-              ['Altitude', `${tel.altitudeFt.toLocaleString()} ft`],
-              ['Speed', `${tel.speedKts} kt`],
-              ['Heading', `${Math.round(tel.heading)}°`],
-              ['ETA', tel.t >= 1 ? 'Arrived' : formatEta(tel.etaMin)],
-            ].map(([k, v]) => (
-              <div key={k} className="rounded-xl border border-white/10 bg-white/5 px-3 py-2">
-                <dt className="text-xs text-mist">{k}</dt>
-                <dd className="font-semibold text-foreground">{v}</dd>
-              </div>
-            ))}
+            <Stat k="Altitude" v={`${demoTel.altitudeFt.toLocaleString()} ft`} />
+            <Stat k="Speed" v={`${demoTel.speedKts} kt`} />
+            <Stat k="Heading" v={`${Math.round(demoTel.heading)}°`} />
+            <Stat k="ETA" v={demoTel.t >= 1 ? 'Arrived' : formatEta(demoTel.etaMin)} />
           </dl>
           <p className="text-xs text-mist">
-            {tel.lat.toFixed(2)}°, {tel.lng.toFixed(2)}° · Demo data, sped up. Live feeds arrive in Phase 3.
+            {demoTel.lat.toFixed(2)}°, {demoTel.lng.toFixed(2)}° · Demo data, sped up.
           </p>
         </div>
       ) : (
         <p className="text-sm text-mist">
-          Tap an aircraft on the globe, or search for a route, to see its status, position and telemetry.
+          Tap an aircraft on the globe, or search a callsign, to see its position, telemetry and schedule.
         </p>
       )}
     </div>
@@ -297,19 +406,19 @@ export default function Dashboard() {
     <div className="relative flex h-full flex-col overflow-hidden bg-night">
       <Starfield />
 
-      {/* Floating corner controls + centered map-mode toggle */}
-      <header className="pointer-events-none relative z-20 flex items-center justify-between gap-2 px-3 pt-3 sm:px-4">
-        <GlassButton
-          variant="glass"
-          size="sm"
-          onClick={() => navigate('/')}
-          className="pointer-events-auto shrink-0"
-          aria-label="AEROVIEW home"
+      {/* Floating Apple Liquid Glass Header */}
+      <header className="relative z-20 px-3 pt-3 sm:px-4">
+        <GlassCard
+          variant="clear"
+          intensity={5}
+          radius="9999px"
+          padding="8px 14px"
+          className="flex flex-wrap items-center justify-between gap-2"
         >
-          <AeroLogo compactOnMobile />
-        </GlassButton>
+          <GlassButton variant="clear" size="sm" onClick={() => navigate('/')}>
+            <span className="font-display text-base font-bold tracking-tight">AEROVIEW</span>
+          </GlassButton>
 
-        <div className="pointer-events-auto min-w-0">
           <GlassSegmented
             size="sm"
             options={modes.map((m) => m.label)}
@@ -317,35 +426,26 @@ export default function Dashboard() {
             onChange={setModeIndex}
             aria-label="Globe style"
           />
-        </div>
 
-        <div className="pointer-events-auto shrink-0">
           <GlassMenu
-            aria-label="Filter and display options"
+            aria-label="Dashboard options"
             size="sm"
             icon={<SlidersIcon />}
             items={[
-              {
-                label: 'Find flights & filters',
-                onSelect: () => {
-                  setSheetView('search')
-                  setNavTab(1)
-                },
-              },
               { label: 'Auto-rotate globe', checked: autoRotate, onSelect: () => setAutoRotate((v) => !v) },
               { label: 'Atmosphere glow', checked: showAtmosphere, onSelect: () => setShowAtmosphere((v) => !v) },
               { label: 'Reset filters', onSelect: resetAll },
               { label: 'Back to Home', onSelect: () => navigate('/') },
             ]}
           />
-        </div>
+        </GlassCard>
       </header>
 
       {/* Main Content */}
       <div className="relative z-10 flex min-h-0 flex-1 gap-3 p-3 sm:p-4">
-        <aside className="hidden w-80 shrink-0 lg:block">
-          <GlassCard variant="regular" intensity={5} radius="26px" padding="18px" className="h-full overflow-y-auto">
-            {filterControls}
+        <aside className="hidden min-h-0 w-80 shrink-0 lg:flex lg:flex-col">
+          <GlassCard variant="regular" intensity={5} radius="26px" padding="0px" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <div className="min-h-0 flex-1 overflow-y-auto p-[18px]">{filterControls}</div>
           </GlassCard>
         </aside>
 
@@ -355,26 +455,28 @@ export default function Dashboard() {
           >
             <FlightGlobe
               className="absolute inset-0"
-              flights={visible}
+              flights={demoVisible}
               skin={mode.skin}
-              selected={selected}
+              selected={demoSelected}
               onSelect={handleSelect}
               autoRotateSpeed={autoRotate ? rotateSpeed : 0}
               showAtmosphere={showAtmosphere}
+              paused={hasSelection}
+              live={isLive ? { aircraft: liveVisible, time: live.snapshot!.time, selectedId } : undefined}
             />
           </Suspense>
         </main>
 
-        <aside className="hidden w-80 shrink-0 xl:block">
-          <GlassCard variant="regular" intensity={5} radius="26px" padding="18px" className="h-full overflow-y-auto">
-            {detailsContent}
+        <aside className="hidden min-h-0 w-80 shrink-0 xl:flex xl:flex-col">
+          <GlassCard variant="regular" intensity={5} radius="26px" padding="0px" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <div className="min-h-0 flex-1 overflow-y-auto p-[18px]">{detailsContent}</div>
           </GlassCard>
         </aside>
       </div>
 
       {/* Floating iOS 26 Tab Bar */}
-      <div className="pointer-events-none fixed bottom-4 left-0 right-0 z-30 flex justify-center px-3 pb-[env(safe-area-inset-bottom)] lg:hidden">
-        <div className="pointer-events-auto max-w-[calc(100vw-1.5rem)]">
+      <div className="pointer-events-none fixed bottom-4 left-0 right-0 z-30 flex justify-center px-4 lg:hidden">
+        <div className="pointer-events-auto">
           <GlassNav
             activeIndex={navTab}
             onChange={handleNavChange}
