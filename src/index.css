@@ -26,6 +26,7 @@
 }
 
 [data-theme="dark"] {
+  --lg-font: "Montserrat", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --lg-accent: #ffb020;
   --lg-ring: rgb(91 214 255 / 0.7);
   --lg-fill: rgb(28 28 34 / 0.56);
@@ -65,8 +66,8 @@
   --color-amber: #ffb020;
   --color-signal: #5bd6ff;
   --color-mist: #a1a8b8;
-  --font-display: "Bricolage Grotesque", system-ui, sans-serif;
-  --font-sans: "Instrument Sans", system-ui, sans-serif;
+  --font-display: "Montserrat", system-ui, sans-serif;
+  --font-sans: "Montserrat", system-ui, sans-serif;
   --animate-fadeOut: fadeOutLabel 2.5s ease-out forwards;
 }
 
@@ -79,6 +80,15 @@
 html, body, #root { height: 100%; }
 body { background: var(--color-night); color: var(--color-foreground); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
 :focus-visible { outline: 2px solid var(--color-signal); outline-offset: 2px; }
+
+/* Hide visual scrollbars site-wide while keeping scrolling functional */
+* {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+*::-webkit-scrollbar {
+  display: none;
+}
 
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after {

@@ -1,10 +1,3 @@
-export interface Flight {
-  id: string;
-  callsign: string;
-  origin: string;
-  destination: string;
-}
-
 export type GlobeMode = 'globe3d' | 'routes' | 'flat';
 
 export type FlightStatus =

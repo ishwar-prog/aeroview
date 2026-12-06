@@ -11,6 +11,7 @@ import {
   GlassSlider,
   GlassSwitch,
 } from '@zakisheriff/liquid-glass'
+import AeroLogo from '@/components/AeroLogo'
 import Starfield from '@/components/Starfield'
 import { createFlights, filterFlights, statusColor, telemetry } from '@/lib/flights'
 import { defaultFilters, type Filters, type FlightStatus, type GlobeMode } from '@/lib/types'
@@ -296,19 +297,19 @@ export default function Dashboard() {
     <div className="relative flex h-full flex-col overflow-hidden bg-night">
       <Starfield />
 
-      {/* Floating Apple Liquid Glass Header */}
-      <header className="relative z-20 px-3 pt-3 sm:px-4">
-        <GlassCard
-          variant="clear"
-          intensity={5}
-          radius="9999px"
-          padding="8px 14px"
-          className="flex flex-wrap items-center justify-between gap-2"
+      {/* Floating corner controls + centered map-mode toggle */}
+      <header className="pointer-events-none relative z-20 flex items-center justify-between gap-2 px-3 pt-3 sm:px-4">
+        <GlassButton
+          variant="glass"
+          size="sm"
+          onClick={() => navigate('/')}
+          className="pointer-events-auto shrink-0"
+          aria-label="AEROVIEW home"
         >
-          <GlassButton variant="clear" size="sm" onClick={() => navigate('/')}>
-            <span className="font-display text-base font-bold tracking-tight">AEROVIEW</span>
-          </GlassButton>
+          <AeroLogo compactOnMobile />
+        </GlassButton>
 
+        <div className="pointer-events-auto min-w-0">
           <GlassSegmented
             size="sm"
             options={modes.map((m) => m.label)}
@@ -316,19 +317,28 @@ export default function Dashboard() {
             onChange={setModeIndex}
             aria-label="Globe style"
           />
+        </div>
 
+        <div className="pointer-events-auto shrink-0">
           <GlassMenu
-            aria-label="Dashboard options"
+            aria-label="Filter and display options"
             size="sm"
             icon={<SlidersIcon />}
             items={[
+              {
+                label: 'Find flights & filters',
+                onSelect: () => {
+                  setSheetView('search')
+                  setNavTab(1)
+                },
+              },
               { label: 'Auto-rotate globe', checked: autoRotate, onSelect: () => setAutoRotate((v) => !v) },
               { label: 'Atmosphere glow', checked: showAtmosphere, onSelect: () => setShowAtmosphere((v) => !v) },
               { label: 'Reset filters', onSelect: resetAll },
               { label: 'Back to Home', onSelect: () => navigate('/') },
             ]}
           />
-        </GlassCard>
+        </div>
       </header>
 
       {/* Main Content */}
@@ -363,8 +373,8 @@ export default function Dashboard() {
       </div>
 
       {/* Floating iOS 26 Tab Bar */}
-      <div className="pointer-events-none fixed bottom-4 left-0 right-0 z-30 flex justify-center px-4 lg:hidden">
-        <div className="pointer-events-auto">
+      <div className="pointer-events-none fixed bottom-4 left-0 right-0 z-30 flex justify-center px-3 pb-[env(safe-area-inset-bottom)] lg:hidden">
+        <div className="pointer-events-auto max-w-[calc(100vw-1.5rem)]">
           <GlassNav
             activeIndex={navTab}
             onChange={handleNavChange}
