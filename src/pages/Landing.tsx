@@ -1,4 +1,5 @@
 import { useNavigate } from 'react-router-dom'
+import { GlassButton, GlassCard } from '@zakisheriff/liquid-glass'
 import Starfield from '@/components/Starfield'
 import { ScrollGlobe, type ScrollGlobeSection } from '@/components/ui/scroll-globe'
 
@@ -53,6 +54,22 @@ export default function Landing() {
   return (
     <>
       <Starfield />
+      <header className="fixed top-4 left-4 right-4 z-40 mx-auto max-w-6xl pointer-events-none">
+        <GlassCard
+          variant="clear"
+          intensity={5}
+          radius="9999px"
+          padding="8px 16px"
+          className="pointer-events-auto flex items-center justify-between"
+        >
+          <span className="font-display text-base font-bold tracking-tight text-foreground pl-1">
+            AEROVIEW
+          </span>
+          <GlassButton variant="tinted" tint="#ffb020" size="sm" onClick={enter}>
+            Open Dashboard
+          </GlassButton>
+        </GlassCard>
+      </header>
       <ScrollGlobe sections={sections} className="bg-transparent" />
     </>
   )
