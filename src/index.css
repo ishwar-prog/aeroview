@@ -1,7 +1,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
-/* AEROVIEW is night-only, so the shadcn tokens below are the deep-space dark theme. */
+/* AEROVIEW is night-only, so the shadcn & Liquid Glass tokens below are the deep-space dark theme. */
 :root {
   color-scheme: dark;
   --background: #000000;
@@ -23,6 +23,17 @@
   --input: #202430;
   --ring: #5bd6ff;
   --radius: 0.75rem;
+}
+
+[data-theme="dark"] {
+  --lg-accent: #ffb020;
+  --lg-ring: rgb(91 214 255 / 0.7);
+  --lg-fill: rgb(28 28 34 / 0.56);
+  --lg-fill-pressed: rgb(72 72 82 / 0.62);
+  --lg-panel-fill: rgb(18 18 24 / 0.68);
+  --lg-menu-fill: rgb(22 22 28 / 0.94);
+  --lg-blur: 10px;
+  --lg-saturate: 1.75;
 }
 
 @theme inline {

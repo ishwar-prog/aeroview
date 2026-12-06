@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { GlassButton, GlassCard } from "@zakisheriff/liquid-glass";
 import Globe from "@/components/ui/globe";
 import { cn } from "@/lib/utils";
 
@@ -46,13 +47,17 @@ export function ScrollGlobe({ sections, globeConfig = defaultGlobeConfig, classN
   );
 
   const [activeSection, setActiveSection] = useState(0);
-  const [scrollProgress, setScrollProgress] = useState(0);
-  const [globeTransform, setGlobeTransform] = useState(() => toTransform(positions[0]));
+  const activeSectionRef = useRef(0);
+  const progressRef = useRef<HTMLDivElement>(null);
+  const globeWrapperRef = useRef<HTMLDivElement>(null);
   const sectionRefs = useRef<(HTMLElement | null)[]>([]);
 
   const update = useCallback(() => {
     const docHeight = document.documentElement.scrollHeight - window.innerHeight;
-    setScrollProgress(docHeight > 0 ? Math.min(Math.max(window.scrollY / docHeight, 0), 1) : 0);
+    const progress = docHeight > 0 ? Math.min(Math.max(window.scrollY / docHeight, 0), 1) : 0;
+    if (progressRef.current) {
+      progressRef.current.style.transform = `scaleX(${progress})`;
+    }
 
     const viewportCenter = window.innerHeight / 2;
     let active = 0;
@@ -67,9 +72,17 @@ export function ScrollGlobe({ sections, globeConfig = defaultGlobeConfig, classN
       }
     });
 
-    setGlobeTransform(toTransform(positions[Math.min(active, positions.length - 1)]));
-    setActiveSection(active);
-  }, [positions]);
+    const pos = positions[Math.min(active, positions.length - 1)];
+    if (globeWrapperRef.current) {
+      globeWrapperRef.current.style.transform = toTransform(pos);
+      globeWrapperRef.current.style.opacity = String(active === sections.length - 1 ? 0.4 : 0.85);
+    }
+
+    if (active !== activeSectionRef.current) {
+      activeSectionRef.current = active;
+      setActiveSection(active);
+    }
+  }, [positions, sections.length]);
 
   useEffect(() => {
     let raf = 0;
@@ -93,16 +106,15 @@ export function ScrollGlobe({ sections, globeConfig = defaultGlobeConfig, classN
   }, [update]);
 
   return (
-    <div className={cn("relative w-full max-w-screen overflow-x-hidden min-h-screen bg-background text-foreground", className)}>
+    <div className={cn("relative w-full max-w-screen overflow-x-clip min-h-screen bg-background text-foreground", className)}>
       {/* Progress bar */}
-      <div className="fixed top-0 left-0 w-full h-0.5 bg-gradient-to-r from-border/20 via-border/40 to-border/20 z-50">
+      <div className="fixed top-0 left-0 w-full h-0.5 bg-white/10 z-50">
         <div
-          className="h-full bg-gradient-to-r from-primary via-blue-600 to-blue-900 will-change-transform shadow-sm"
+          ref={progressRef}
+          className="h-full bg-gradient-to-r from-amber via-signal to-amber will-change-transform"
           style={{
-            transform: `scaleX(${scrollProgress})`,
+            transform: "scaleX(0)",
             transformOrigin: "left center",
-            transition: "transform 0.15s ease-out",
-            filter: "drop-shadow(0 0 2px rgba(59, 130, 246, 0.3))",
           }}
         />
       </div>
@@ -115,20 +127,20 @@ export function ScrollGlobe({ sections, globeConfig = defaultGlobeConfig, classN
               <div
                 className={cn(
                   "absolute right-5 sm:right-6 lg:right-8 top-1/2 -translate-y-1/2",
-                  "px-2 sm:px-3 lg:px-4 py-1 sm:py-1.5 lg:py-2 rounded-md sm:rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap",
-                  "bg-background/95 backdrop-blur-md border border-border/60 shadow-xl z-50",
-                  activeSection === index ? "animate-fadeOut" : "opacity-0",
+                  "px-3 py-1.5 rounded-full text-xs sm:text-sm font-medium whitespace-nowrap",
+                  "bg-white/10 backdrop-blur-xl border border-white/15 shadow-xl z-50",
+                  activeSection === index ? "animate-fadeOut" : "opacity-0 pointer-events-none",
                 )}
               >
-                <div className="flex items-center gap-1 sm:gap-1.5 lg:gap-2">
-                  <div className="w-1 sm:w-1.5 lg:w-2 h-1 sm:h-1.5 lg:h-2 rounded-full bg-primary animate-pulse" />
-                  <span className="text-xs sm:text-sm lg:text-base">{section.badge || `Section ${index + 1}`}</span>
+                <div className="flex items-center gap-2">
+                  <div className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse" />
+                  <span>{section.badge || `Section ${index + 1}`}</span>
                 </div>
               </div>
               <button
                 onClick={() => sectionRefs.current[index]?.scrollIntoView({ behavior: "smooth", block: "center" })}
                 className={cn(
-                  "relative w-2 h-2 sm:w-2.5 sm:h-2.5 lg:w-3 lg:h-3 rounded-full border-2 transition-all duration-300 hover:scale-125",
+                  "relative w-2.5 h-2.5 lg:w-3 lg:h-3 rounded-full border-2 transition-all duration-300 hover:scale-125 cursor-pointer",
                   "before:absolute before:inset-0 before:rounded-full before:transition-all before:duration-300",
                   activeSection === index
                     ? "bg-primary border-primary shadow-lg before:animate-ping before:bg-primary/20"
@@ -139,15 +151,16 @@ export function ScrollGlobe({ sections, globeConfig = defaultGlobeConfig, classN
             </div>
           ))}
         </div>
-        <div className="absolute left-1/2 top-0 bottom-0 w-0.5 lg:w-px bg-gradient-to-b from-transparent via-primary/20 to-transparent -translate-x-1/2 -z-10" />
+        <div className="absolute left-1/2 top-0 bottom-0 w-px bg-gradient-to-b from-transparent via-primary/20 to-transparent -translate-x-1/2 -z-10" />
       </div>
 
       {/* Globe */}
       <div
+        ref={globeWrapperRef}
         className="fixed z-10 pointer-events-none will-change-transform transition-all duration-[1400ms] ease-[cubic-bezier(0.23,1,0.32,1)]"
         style={{
-          transform: globeTransform,
-          filter: `opacity(${activeSection === sections.length - 1 ? 0.4 : 0.85})`,
+          transform: toTransform(positions[0]),
+          opacity: 0.85,
         }}
       >
         <div className="scale-75 sm:scale-90 lg:scale-100">
@@ -202,11 +215,11 @@ export function ScrollGlobe({ sections, globeConfig = defaultGlobeConfig, classN
                 {index === 0 && (
                   <div className="flex flex-wrap items-center gap-3 sm:gap-4 text-xs sm:text-sm text-muted-foreground/60 mt-4 sm:mt-6">
                     <div className="flex items-center gap-1.5 sm:gap-2">
-                      <div className="w-1 h-1 rounded-full bg-primary animate-pulse" />
+                      <div className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse" />
                       <span>Live worldwide</span>
                     </div>
                     <div className="flex items-center gap-1.5 sm:gap-2">
-                      <div className="w-1 h-1 rounded-full bg-primary animate-pulse" style={{ animationDelay: "0.5s" }} />
+                      <div className="w-1.5 h-1.5 rounded-full bg-signal animate-pulse" style={{ animationDelay: "0.5s" }} />
                       <span>Scroll to explore</span>
                     </div>
                   </div>
@@ -214,20 +227,24 @@ export function ScrollGlobe({ sections, globeConfig = defaultGlobeConfig, classN
               </div>
 
               {section.features && (
-                <div className="grid gap-3 sm:gap-4 mb-8 sm:mb-10">
+                <div className="grid gap-4 mb-8 sm:mb-10">
                   {section.features.map((feature) => (
-                    <div
+                    <GlassCard
                       key={feature.title}
-                      className="group p-4 sm:p-5 lg:p-6 rounded-lg sm:rounded-xl border bg-card/50 backdrop-blur-sm hover:bg-card/80 transition-all duration-300 hover:shadow-lg hover:shadow-primary/5 hover:border-primary/20 hover:-translate-y-1"
+                      variant="regular"
+                      intensity={4}
+                      radius="22px"
+                      padding="20px"
+                      className="text-left transition-transform duration-300 hover:-translate-y-0.5"
                     >
                       <div className="flex items-start gap-3 sm:gap-4">
-                        <div className="w-1.5 sm:w-2 h-1.5 sm:h-2 rounded-full bg-primary/60 mt-1.5 sm:mt-2 group-hover:bg-primary transition-colors flex-shrink-0" />
-                        <div className="flex-1 space-y-1.5 sm:space-y-2 min-w-0">
-                          <h3 className="font-semibold text-card-foreground text-base sm:text-lg">{feature.title}</h3>
-                          <p className="text-muted-foreground/80 leading-relaxed text-sm sm:text-base">{feature.description}</p>
+                        <div className="w-2 h-2 rounded-full bg-primary mt-2 flex-shrink-0" />
+                        <div className="flex-1 space-y-1 min-w-0">
+                          <h3 className="font-semibold text-foreground text-base sm:text-lg">{feature.title}</h3>
+                          <p className="text-muted-foreground/85 leading-relaxed text-sm sm:text-base">{feature.description}</p>
                         </div>
                       </div>
-                    </div>
+                    </GlassCard>
                   ))}
                 </div>
               )}
@@ -242,18 +259,16 @@ export function ScrollGlobe({ sections, globeConfig = defaultGlobeConfig, classN
                   )}
                 >
                   {section.actions.map((action) => (
-                    <button
+                    <GlassButton
                       key={action.label}
+                      variant={action.variant === "primary" ? "filled" : "glass"}
+                      tint="#ffb020"
+                      size="lg"
+                      intensity={5}
                       onClick={action.onClick}
-                      className={cn(
-                        "px-6 sm:px-8 py-3 sm:py-4 rounded-lg sm:rounded-xl font-medium transition-all duration-300 hover:scale-[1.02] active:scale-[0.98] text-sm sm:text-base w-full sm:w-auto",
-                        action.variant === "primary"
-                          ? "bg-primary text-primary-foreground hover:bg-primary/90 shadow-lg shadow-primary/20 hover:shadow-primary/30"
-                          : "border-2 border-border/60 bg-background/50 backdrop-blur-sm hover:bg-accent/50 hover:border-primary/30 text-foreground",
-                      )}
                     >
                       {action.label}
-                    </button>
+                    </GlassButton>
                   ))}
                 </div>
               )}
