@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   GlassButton,
@@ -12,22 +12,24 @@ import {
   GlassSwitch,
 } from '@zakisheriff/liquid-glass'
 import Starfield from '@/components/Starfield'
-import { airportMarkers } from '@/lib/globe-markers'
+import { createFlights, filterFlights, statusColor, telemetry } from '@/lib/flights'
 import { defaultFilters, type Filters, type FlightStatus, type GlobeMode } from '@/lib/types'
-import type { Globe3DConfig, GlobeMarker } from '@/components/ui/3d-globe'
+import type { GlobeSkin } from '@/components/FlightGlobe'
 
 // three.js is large, so it loads only when the dashboard opens (keeps the landing page fast).
-const Globe3D = lazy(() => import('@/components/ui/3d-globe'))
+const FlightGlobe = lazy(() => import('@/components/FlightGlobe'))
 
-const modes: { id: GlobeMode; label: string }[] = [
-  { id: 'globe3d', label: 'Real 3D' },
-  { id: 'routes', label: 'Routes' },
-  { id: 'flat', label: 'Map' },
+const modes: { id: GlobeMode; label: string; skin: GlobeSkin }[] = [
+  { id: 'globe3d', label: 'Real 3D', skin: 'earth' },
+  { id: 'routes', label: 'Routes', skin: 'routes' },
+  { id: 'flat', label: 'Map', skin: 'map' },
 ]
 const statuses: (FlightStatus | 'all')[] = ['all', 'scheduled', 'airborne', 'landed', 'delayed', 'cancelled']
 
 const statusLabel = (s: FlightStatus | 'all') =>
   s === 'all' ? 'Any status' : s[0].toUpperCase() + s.slice(1)
+
+const formatEta = (min: number) => `${Math.floor(min / 60)}h ${String(min % 60).padStart(2, '0')}m`
 
 const GlobeIcon = () => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-5 w-5">
@@ -68,39 +70,39 @@ export default function Dashboard() {
   const [modeIndex, setModeIndex] = useState(0)
   const [navTab, setNavTab] = useState(0)
   const [f, setF] = useState<Filters>(defaultFilters)
-  const [selected, setSelected] = useState<GlobeMarker | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [sheetView, setSheetView] = useState<'search' | 'details' | null>(null)
+  const [now, setNow] = useState(() => Date.now())
 
   const [autoRotate, setAutoRotate] = useState(true)
   const [rotateSpeed, setRotateSpeed] = useState(0.3)
   const [showAtmosphere, setShowAtmosphere] = useState(true)
 
-  const mode = modes[modeIndex].id
+  const mode = modes[modeIndex]
   const set = <K extends keyof Filters>(k: K, v: Filters[K]) => setF((p) => ({ ...p, [k]: v }))
 
-  const globeConfig = useMemo<Globe3DConfig>(
-    () => ({
-      autoRotateSpeed: autoRotate ? rotateSpeed : 0,
-      bumpScale: 5,
-      enableZoom: true,
-      minDistance: 4.5,
-      maxDistance: 14,
-      showAtmosphere,
-      atmosphereColor: '#5bd6ff',
-      atmosphereIntensity: 0.65,
-      atmosphereBlur: 2.5,
-    }),
-    [autoRotate, rotateSpeed, showAtmosphere],
-  )
+  // Demo flights (replaced by live data in Phase 3).
+  const allFlights = useMemo(() => createFlights(), [])
+  const visible = useMemo(() => filterFlights(allFlights, f), [allFlights, f])
+  const selected = useMemo(() => allFlights.find((x) => x.id === selectedId) ?? null, [allFlights, selectedId])
+  const filtersActive = f.from !== '' || f.to !== '' || f.query !== '' || f.status !== 'all' || f.airline !== 'all'
+
+  // Telemetry refreshes once a second while a flight is selected (the globe itself animates every frame).
+  useEffect(() => {
+    if (!selected) return
+    const id = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(id)
+  }, [selected])
+  const tel = selected ? telemetry(selected, now) : null
 
   const resetAll = () => {
     setF(defaultFilters)
-    setSelected(null)
+    setSelectedId(null)
   }
 
-  const handleMarkerClick = (marker: GlobeMarker) => {
-    setSelected(marker)
-    if (window.innerWidth < 1280) {
+  const handleSelect = (id: string | null) => {
+    setSelectedId(id)
+    if (id && window.innerWidth < 1280) {
       setSheetView('details')
       setNavTab(2)
     }
@@ -161,31 +163,47 @@ export default function Dashboard() {
       />
 
       <div className="flex items-center justify-between text-xs text-mist">
-        <span>Status: <strong className="text-foreground">{statusLabel(f.status)}</strong></span>
+        <span>
+          Status: <strong className="text-foreground">{statusLabel(f.status)}</strong>
+        </span>
         <GlassButton variant="clear" size="sm" onClick={resetAll}>
           Clear
         </GlassButton>
       </div>
 
+      <div className="border-t border-white/10 pt-3">
+        <p className="mb-2 text-xs text-mist">
+          {visible.length} of {allFlights.length} flights <span className="text-mist/60">(demo data)</span>
+        </p>
+        {filtersActive && (
+          <div className="space-y-1.5">
+            {visible.slice(0, 6).map((x) => (
+              <button
+                key={x.id}
+                onClick={() => handleSelect(x.id)}
+                className="flex w-full items-center justify-between rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-left text-xs hover:bg-white/10"
+              >
+                <span className="font-semibold text-foreground">{x.callsign}</span>
+                <span className="text-mist">
+                  {x.from.iata} → {x.to.iata}
+                </span>
+                <span className="h-2 w-2 rounded-full" style={{ background: statusColor[x.status] }} />
+              </button>
+            ))}
+            {visible.length === 0 && <p className="text-xs text-mist">No flights match these filters.</p>}
+          </div>
+        )}
+      </div>
+
       <div className="space-y-3 border-t border-white/10 pt-3">
         <div className="flex items-center justify-between">
           <span className="text-sm text-foreground/90">Auto-rotate</span>
-          <GlassSwitch
-            checked={autoRotate}
-            onChange={setAutoRotate}
-            tint="#ffb020"
-            aria-label="Auto-rotate globe"
-          />
+          <GlassSwitch checked={autoRotate} onChange={setAutoRotate} tint="#ffb020" aria-label="Auto-rotate globe" />
         </div>
 
         <div className="flex items-center justify-between">
           <span className="text-sm text-foreground/90">Atmosphere glow</span>
-          <GlassSwitch
-            checked={showAtmosphere}
-            onChange={setShowAtmosphere}
-            tint="#5bd6ff"
-            aria-label="Atmosphere glow"
-          />
+          <GlassSwitch checked={showAtmosphere} onChange={setShowAtmosphere} tint="#5bd6ff" aria-label="Atmosphere glow" />
         </div>
 
         <div className="space-y-1.5">
@@ -204,41 +222,71 @@ export default function Dashboard() {
           />
         </div>
       </div>
-
-      <p className="border-t border-white/10 pt-3 text-xs text-mist">
-        Showing global hubs. Tap any aircraft marker on the globe to inspect coordinates.
-      </p>
     </div>
   )
 
   const detailsContent = (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
-        <h2 className="font-display text-base font-bold">Flight & hub details</h2>
+        <h2 className="font-display text-base font-bold">Flight details</h2>
         {selected && (
-          <GlassButton variant="clear" size="sm" onClick={() => setSelected(null)}>
+          <GlassButton variant="clear" size="sm" onClick={() => setSelectedId(null)}>
             Clear
           </GlassButton>
         )}
       </div>
-      {selected ? (
+      {selected && tel ? (
         <div className="space-y-3">
-          <div className="flex items-center gap-3 rounded-2xl border border-white/10 bg-white/5 p-3">
-            <img src={selected.src} alt={selected.label ?? 'Hub'} className="h-9 w-9 rounded-full" />
-            <div>
-              <p className="font-display text-sm font-semibold text-foreground">{selected.label}</p>
-              <p className="text-xs text-mist">
-                {selected.lat.toFixed(2)}°, {selected.lng.toFixed(2)}°
-              </p>
+          <div className="rounded-2xl border border-white/10 bg-white/5 p-3">
+            <div className="flex items-center justify-between">
+              <p className="font-display text-lg font-bold text-foreground">{selected.callsign}</p>
+              <span
+                className="rounded-full px-2.5 py-0.5 text-xs font-medium text-black"
+                style={{ background: statusColor[selected.status] }}
+              >
+                {statusLabel(selected.status)}
+              </span>
+            </div>
+            <p className="text-xs text-mist">{selected.airlineName}</p>
+          </div>
+
+          <div className="rounded-2xl border border-white/10 bg-white/5 p-3">
+            <div className="flex items-center justify-between text-sm">
+              <span>
+                <strong className="text-foreground">{selected.from.iata}</strong>
+                <span className="block text-xs text-mist">{selected.from.city}</span>
+              </span>
+              <span className="text-mist">→</span>
+              <span className="text-right">
+                <strong className="text-foreground">{selected.to.iata}</strong>
+                <span className="block text-xs text-mist">{selected.to.city}</span>
+              </span>
+            </div>
+            <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/10">
+              <div className="h-full rounded-full bg-primary" style={{ width: `${Math.round(tel.t * 100)}%` }} />
             </div>
           </div>
-          <p className="text-xs leading-relaxed text-mist">
-            Live aircraft telemetry and route arcs connect here in Phase 3. Use the search panel to pre-filter routes.
+
+          <dl className="grid grid-cols-2 gap-2 text-sm">
+            {[
+              ['Altitude', `${tel.altitudeFt.toLocaleString()} ft`],
+              ['Speed', `${tel.speedKts} kt`],
+              ['Heading', `${Math.round(tel.heading)}°`],
+              ['ETA', tel.t >= 1 ? 'Arrived' : formatEta(tel.etaMin)],
+            ].map(([k, v]) => (
+              <div key={k} className="rounded-xl border border-white/10 bg-white/5 px-3 py-2">
+                <dt className="text-xs text-mist">{k}</dt>
+                <dd className="font-semibold text-foreground">{v}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="text-xs text-mist">
+            {tel.lat.toFixed(2)}°, {tel.lng.toFixed(2)}° · Demo data, sped up. Live feeds arrive in Phase 3.
           </p>
         </div>
       ) : (
         <p className="text-sm text-mist">
-          Select an aircraft marker on the globe to see its hub coordinates, route, and telemetry.
+          Tap an aircraft on the globe, or search for a route, to see its status, position and telemetry.
         </p>
       )}
     </div>
@@ -274,24 +322,10 @@ export default function Dashboard() {
             size="sm"
             icon={<SlidersIcon />}
             items={[
-              {
-                label: 'Auto-rotate globe',
-                checked: autoRotate,
-                onSelect: () => setAutoRotate((v) => !v),
-              },
-              {
-                label: 'Atmosphere glow',
-                checked: showAtmosphere,
-                onSelect: () => setShowAtmosphere((v) => !v),
-              },
-              {
-                label: 'Reset filters',
-                onSelect: resetAll,
-              },
-              {
-                label: 'Back to Home',
-                onSelect: () => navigate('/'),
-              },
+              { label: 'Auto-rotate globe', checked: autoRotate, onSelect: () => setAutoRotate((v) => !v) },
+              { label: 'Atmosphere glow', checked: showAtmosphere, onSelect: () => setShowAtmosphere((v) => !v) },
+              { label: 'Reset filters', onSelect: resetAll },
+              { label: 'Back to Home', onSelect: () => navigate('/') },
             ]}
           />
         </GlassCard>
@@ -300,56 +334,29 @@ export default function Dashboard() {
       {/* Main Content */}
       <div className="relative z-10 flex min-h-0 flex-1 gap-3 p-3 sm:p-4">
         <aside className="hidden w-80 shrink-0 lg:block">
-          <GlassCard
-            variant="regular"
-            intensity={5}
-            radius="26px"
-            padding="18px"
-            className="h-full overflow-y-auto"
-          >
+          <GlassCard variant="regular" intensity={5} radius="26px" padding="18px" className="h-full overflow-y-auto">
             {filterControls}
           </GlassCard>
         </aside>
 
         <main className="relative min-h-[50vh] flex-1">
-          {mode === 'globe3d' ? (
-            <Suspense
-              fallback={
-                <div className="absolute inset-0 grid place-items-center text-sm text-mist">
-                  Loading globe…
-                </div>
-              }
-            >
-              <Globe3D
-                className="absolute inset-0 h-full w-full"
-                markers={airportMarkers}
-                config={globeConfig}
-                onMarkerClick={handleMarkerClick}
-              />
-            </Suspense>
-          ) : (
-            <div className="absolute inset-0 grid place-items-center p-6 text-center">
-              <GlassCard variant="regular" intensity={5} radius="28px" padding="28px" className="max-w-sm">
-                <p className="font-display text-xl font-bold">{modes[modeIndex].label}</p>
-                <p className="mt-2 text-sm text-mist">This globe style arrives in a later phase.</p>
-                <div className="mt-4">
-                  <GlassButton variant="tinted" tint="#ffb020" size="sm" onClick={() => setModeIndex(0)}>
-                    Switch to Real 3D
-                  </GlassButton>
-                </div>
-              </GlassCard>
-            </div>
-          )}
+          <Suspense
+            fallback={<div className="absolute inset-0 grid place-items-center text-sm text-mist">Loading globe…</div>}
+          >
+            <FlightGlobe
+              className="absolute inset-0"
+              flights={visible}
+              skin={mode.skin}
+              selected={selected}
+              onSelect={handleSelect}
+              autoRotateSpeed={autoRotate ? rotateSpeed : 0}
+              showAtmosphere={showAtmosphere}
+            />
+          </Suspense>
         </main>
 
         <aside className="hidden w-80 shrink-0 xl:block">
-          <GlassCard
-            variant="regular"
-            intensity={5}
-            radius="26px"
-            padding="18px"
-            className="h-full overflow-y-auto"
-          >
+          <GlassCard variant="regular" intensity={5} radius="26px" padding="18px" className="h-full overflow-y-auto">
             {detailsContent}
           </GlassCard>
         </aside>
@@ -381,9 +388,7 @@ export default function Dashboard() {
         detents={['medium', 'large']}
         aria-label={sheetView === 'search' ? 'Flight search and controls' : 'Flight details'}
       >
-        <div className="p-4 pb-8">
-          {sheetView === 'search' ? filterControls : detailsContent}
-        </div>
+        <div className="p-4 pb-8">{sheetView === 'search' ? filterControls : detailsContent}</div>
       </GlassSheet>
     </div>
   )
