@@ -6,4 +6,8 @@ import tailwindcss from '@tailwindcss/vite'
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: { alias: { '@': path.resolve(__dirname, './src') } },
+  server: {
+    // In dev, /api/* is forwarded to the Express server, so the browser sees one origin (no CORS needed).
+    proxy: { '/api': 'http://localhost:8787' },
+  },
 })

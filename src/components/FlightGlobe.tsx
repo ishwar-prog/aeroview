@@ -7,6 +7,8 @@ import world from 'world-atlas/countries-110m.json'
 import { airports, pointAt, progress, statusColor, type SimFlight } from '@/lib/flights'
 import { toXYZ } from '@/lib/geo'
 import { cn } from '@/lib/utils'
+import type { LiveAircraft } from '@/lib/live'
+import LiveAircraftLayer from '@/components/LiveAircraftLayer'
 
 export type GlobeSkin = 'earth' | 'routes' | 'map'
 
@@ -163,7 +165,7 @@ function AirportDots() {
 
 const cone = new THREE.ConeGeometry(0.024, 0.08, 3)
 
-// One draw call for every aircraft (instanced mesh). Positions are recomputed each frame from the flight's route.
+// One draw call for every demo aircraft (instanced mesh). Positions are recomputed each frame from the flight's route.
 function Aircraft({ flights, selectedId, onSelect }: { flights: SimFlight[]; selectedId: string | null; onSelect: (id: string) => void }) {
   const ref = useRef<THREE.InstancedMesh>(null)
   const tmp = useMemo(
@@ -226,10 +228,12 @@ interface FlightGlobeProps {
   onSelect: (id: string | null) => void
   autoRotateSpeed: number
   showAtmosphere: boolean
+  paused?: boolean
   className?: string
+  live?: { aircraft: LiveAircraft[]; time: number; selectedId: string | null }
 }
 
-export default function FlightGlobe({ flights, skin, selected, onSelect, autoRotateSpeed, showAtmosphere, className }: FlightGlobeProps) {
+export default function FlightGlobe({ flights, skin, selected, onSelect, autoRotateSpeed, showAtmosphere, paused = false, className, live }: FlightGlobeProps) {
   return (
     <div className={cn('relative h-full w-full', className)}>
       <Canvas
@@ -256,6 +260,7 @@ export default function FlightGlobe({ flights, skin, selected, onSelect, autoRot
         {selected && <RouteLines flights={[selected]} color="#ffb020" opacity={1} />}
         <AirportDots />
         <Aircraft flights={flights} selectedId={selected?.id ?? null} onSelect={onSelect} />
+        {live && <LiveAircraftLayer aircraft={live.aircraft} time={live.time} selectedId={live.selectedId} onSelect={onSelect} />}
 
         <OrbitControls
           enablePan={false}
@@ -264,7 +269,7 @@ export default function FlightGlobe({ flights, skin, selected, onSelect, autoRot
           rotateSpeed={0.5}
           enableDamping
           dampingFactor={0.1}
-          autoRotate={autoRotateSpeed > 0 && !selected}
+          autoRotate={autoRotateSpeed > 0 && !paused && !selected}
           autoRotateSpeed={autoRotateSpeed * 2}
         />
       </Canvas>
