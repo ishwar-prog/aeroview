@@ -13,6 +13,7 @@ import {
 } from '@zakisheriff/liquid-glass'
 import Picker from '@/components/Picker'
 import AeroLogo from '@/components/AeroLogo'
+import FlightDetails from '@/components/FlightDetails'
 import Starfield from '@/components/Starfield'
 import {
   airlineByIata,
@@ -24,10 +25,13 @@ import {
 } from '@/lib/airlines'
 import { airportLabel, routeArc, searchAirports, useAirports, type AirportRecord } from '@/lib/airports'
 import { createFlights, filterFlights, statusColor, telemetry } from '@/lib/flights'
-import { extrapolate, filterLive, useFlightInfo, useLiveAircraft, type FlightInfo, type InfoState } from '@/lib/live'
+import { clock, statusLabel, titleCase } from '@/lib/format'
+import { slerp, toLatLng } from '@/lib/geo'
+import { extrapolate, filterLive, useFlightInfo, useLiveAircraft, type InfoState } from '@/lib/live'
+import { flightProgress } from '@/lib/progress'
 import { routeStatus, useRouteFlights, type RouteFlight } from '@/lib/route'
 import { defaultFilters, type Filters, type FlightStatus, type GlobeMode } from '@/lib/types'
-import type { GlobeSkin } from '@/components/FlightGlobe'
+import type { CameraFocus, GlobeSkin } from '@/components/FlightGlobe'
 
 // three.js is large, so it loads only when the dashboard opens (keeps the landing page fast).
 const FlightGlobe = lazy(() => import('@/components/FlightGlobe'))
@@ -39,13 +43,6 @@ const modes: { id: GlobeMode; label: string; skin: GlobeSkin }[] = [
 ]
 const statuses: (FlightStatus | 'all')[] = ['all', 'scheduled', 'airborne', 'landed', 'delayed', 'cancelled']
 
-const statusLabel = (s: FlightStatus | 'all') =>
-  s === 'all' ? 'Any status' : s[0].toUpperCase() + s.slice(1)
-
-const formatEta = (min: number) => `${Math.floor(min / 60)}h ${String(min % 60).padStart(2, '0')}m`
-// aviationstack times are local to each airport (their "+00:00" offset is not real), so show the clock part as-is.
-const clock = (iso: string | null) => (iso ? iso.slice(11, 16) : '--:--')
-const titleCase = (s: string) => s[0].toUpperCase() + s.slice(1)
 const routeKey = (r: RouteFlight) => `${r.flightIata ?? r.callsign}|${r.from.scheduled}`
 
 const GlobeIcon = () => (
@@ -81,62 +78,6 @@ const FilterIcon = () => (
     <path d="M4 6h16M7 12h10M10 18h4" strokeLinecap="round" />
   </svg>
 )
-
-const Stat = ({ k, v }: { k: string; v: string }) => (
-  <div className="rounded-xl border border-white/10 bg-white/5 px-3 py-2">
-    <dt className="text-xs text-mist">{k}</dt>
-    <dd className="font-semibold text-foreground">{v}</dd>
-  </div>
-)
-
-const infoMessages = {
-  none: 'No schedule found for this callsign (private, cargo or military flights often have none).',
-  unconfigured: 'Schedule lookup is not configured on the server yet.',
-  quota: 'Schedule lookups are paused: the monthly provider limit is used up.',
-  error: 'Schedule lookup is temporarily unavailable.',
-}
-
-// Schedule + status block (data comes from our server, which calls aviationstack).
-function ScheduleBlock({ info }: { info: InfoState }) {
-  if (info.kind === 'idle') return null
-  if (info.kind === 'loading') return <p className="text-xs text-mist">Looking up schedule…</p>
-  if (info.kind !== 'ok') return <p className="text-xs text-mist">{infoMessages[info.kind]}</p>
-  const d: FlightInfo = info.data
-  return (
-    <div className="space-y-2 rounded-2xl border border-white/10 bg-white/5 p-3">
-      <div className="flex items-center justify-between text-xs text-mist">
-        <span>
-          {d.flightIata ?? 'Schedule'}
-          {d.airline ? ` · ${d.airline}` : ''}
-        </span>
-        <span className="rounded-full bg-white/10 px-2 py-0.5 text-foreground">{titleCase(d.status)}</span>
-      </div>
-      <div className="flex items-center justify-between text-sm">
-        <span>
-          <strong className="text-foreground">{d.from.iata ?? '---'}</strong>
-          <span className="block text-xs text-mist">{clock(d.from.actual ?? d.from.estimated ?? d.from.scheduled)}</span>
-        </span>
-        <span className="text-mist">→</span>
-        <span className="text-right">
-          <strong className="text-foreground">{d.to.iata ?? '---'}</strong>
-          <span className="block text-xs text-mist">{clock(d.to.estimated ?? d.to.scheduled)}</span>
-        </span>
-      </div>
-      <p className="text-xs text-mist">
-        {d.from.airport ?? ''} → {d.to.airport ?? ''}
-      </p>
-      {(d.to.delayMin || d.from.delayMin) && (
-        <p className="text-xs text-amber">Delayed {d.to.delayMin ?? d.from.delayMin} min</p>
-      )}
-      <p className="text-xs text-mist">
-        {[d.from.terminal && `Dep terminal ${d.from.terminal}`, d.from.gate && `gate ${d.from.gate}`, d.aircraft.registration]
-          .filter(Boolean)
-          .join(' · ')}
-      </p>
-      <p className="text-[11px] text-mist/70">Times are local to each airport.</p>
-    </div>
-  )
-}
 
 export default function Dashboard() {
   const navigate = useNavigate()
@@ -228,6 +169,29 @@ export default function Dashboard() {
 
   const demoTel = demoSelected ? telemetry(demoSelected, now) : null
   const liveTel = liveSelected && live.snapshot ? extrapolate(liveSelected, now / 1000 - live.snapshot.time) : null
+  const progress = (() => {
+    if (!liveSelected || !liveTel || !airports || info.kind !== 'ok') return null
+    const a = airports.byIata.get(info.data.from.iata ?? '')
+    const b = airports.byIata.get(info.data.to.iata ?? '')
+    return a && b ? flightProgress(liveSelected, liveTel, a, b) : null
+  })()
+
+  // Camera: fly to the selected aircraft, or to the middle of the route when only airports are picked.
+  const focusKey = liveSelected ? `live:${liveSelected.id}` : arc ? `arc:${arc.from.iata}-${arc.to.iata}` : null
+  const focus = useMemo<CameraFocus | null>(() => {
+    if (!focusKey) return null
+    if (liveSelected && live.snapshot) {
+      const p = extrapolate(liveSelected, Date.now() / 1000 - live.snapshot.time)
+      return { key: focusKey, lat: p.lat, lng: p.lng, distance: 5 }
+    }
+    if (arc) {
+      const mid = toLatLng(slerp(arc.a, arc.b, 0.5))
+      return { key: focusKey, lat: mid.lat, lng: mid.lng, distance: Math.min(9, Math.max(4.6, 4.4 + arc.angle * 1.6)) }
+    }
+    return null
+    // Only a new selection should move the camera, not every position update.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusKey])
   const ageSec = live.snapshot ? Math.max(0, Math.round(now / 1000 - live.snapshot.time)) : 0
 
   // ---- actions ------------------------------------------------------------
@@ -467,95 +431,18 @@ export default function Dashboard() {
   )
 
   const detailsContent = (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between">
-        <h2 className="font-display text-base font-bold">Flight details</h2>
-        {hasSelection && (
-          <GlassButton
-            variant="clear"
-            size="sm"
-            onClick={() => {
-              setSelectedId(null)
-              setSelectedRouteKey(null)
-            }}
-          >
-            Clear
-          </GlassButton>
-        )}
-      </div>
-
-      {liveSelected && liveTel ? (
-        <div className="space-y-3">
-          <div className="rounded-2xl border border-white/10 bg-white/5 p-3">
-            <p className="font-display text-lg font-bold text-foreground">{liveSelected.callsign || liveSelected.id}</p>
-            <p className="text-xs text-mist">{airlineFromCallsign(liveSelected.callsign) ?? 'Airline unknown'} · ICAO24 {liveSelected.id}</p>
-          </div>
-          <ScheduleBlock info={info} />
-          <dl className="grid grid-cols-2 gap-2 text-sm">
-            <Stat k="Altitude" v={`${Math.round(liveSelected.altM * 3.28084).toLocaleString()} ft`} />
-            <Stat k="Speed" v={`${Math.round(liveSelected.velMs * 1.94384)} kt`} />
-            <Stat k="Heading" v={`${Math.round(liveSelected.track)}°`} />
-            <Stat k="Vertical" v={`${Math.round(liveSelected.vrMs * 196.85).toLocaleString()} fpm`} />
-          </dl>
-          <p className="text-xs text-mist">
-            {liveTel.lat.toFixed(2)}°, {liveTel.lng.toFixed(2)}° · ADS-B via OpenSky, position projected between updates.
-          </p>
-        </div>
-      ) : selectedRoute ? (
-        <div className="space-y-3">
-          <ScheduleBlock info={info} />
-          <p className="text-xs text-mist">
-            No live position for this flight right now. It may not have departed yet, or its transponder isn't being tracked.
-          </p>
-        </div>
-      ) : demoSelected && demoTel ? (
-        <div className="space-y-3">
-          <div className="rounded-2xl border border-white/10 bg-white/5 p-3">
-            <div className="flex items-center justify-between">
-              <p className="font-display text-lg font-bold text-foreground">{demoSelected.callsign}</p>
-              <span
-                className="rounded-full px-2.5 py-0.5 text-xs font-medium text-black"
-                style={{ background: statusColor[demoSelected.status] }}
-              >
-                {statusLabel(demoSelected.status)}
-              </span>
-            </div>
-            <p className="text-xs text-mist">{demoSelected.airlineName}</p>
-          </div>
-
-          <div className="rounded-2xl border border-white/10 bg-white/5 p-3">
-            <div className="flex items-center justify-between text-sm">
-              <span>
-                <strong className="text-foreground">{demoSelected.from.iata}</strong>
-                <span className="block text-xs text-mist">{demoSelected.from.city}</span>
-              </span>
-              <span className="text-mist">→</span>
-              <span className="text-right">
-                <strong className="text-foreground">{demoSelected.to.iata}</strong>
-                <span className="block text-xs text-mist">{demoSelected.to.city}</span>
-              </span>
-            </div>
-            <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/10">
-              <div className="h-full rounded-full bg-primary" style={{ width: `${Math.round(demoTel.t * 100)}%` }} />
-            </div>
-          </div>
-
-          <dl className="grid grid-cols-2 gap-2 text-sm">
-            <Stat k="Altitude" v={`${demoTel.altitudeFt.toLocaleString()} ft`} />
-            <Stat k="Speed" v={`${demoTel.speedKts} kt`} />
-            <Stat k="Heading" v={`${Math.round(demoTel.heading)}°`} />
-            <Stat k="ETA" v={demoTel.t >= 1 ? 'Arrived' : formatEta(demoTel.etaMin)} />
-          </dl>
-          <p className="text-xs text-mist">
-            {demoTel.lat.toFixed(2)}°, {demoTel.lng.toFixed(2)}° · Demo data, sped up.
-          </p>
-        </div>
-      ) : (
-        <p className="text-sm text-mist">
-          Pick a route, tap an aircraft on the globe, or search a callsign to see its position, telemetry and schedule.
-        </p>
-      )}
-    </div>
+    <FlightDetails
+      hasSelection={hasSelection}
+      onClear={() => {
+        setSelectedId(null)
+        setSelectedRouteKey(null)
+      }}
+      info={info}
+      live={liveSelected && liveTel ? { aircraft: liveSelected, lat: liveTel.lat, lng: liveTel.lng } : null}
+      progress={progress}
+      routeOnly={Boolean(selectedRoute)}
+      demo={demoSelected && demoTel ? { flight: demoSelected, tel: demoTel } : null}
+    />
   )
 
   return (
@@ -628,6 +515,7 @@ export default function Dashboard() {
               showAtmosphere={showAtmosphere}
               paused={hasSelection}
               live={isLive ? { aircraft: liveVisible, time: live.snapshot!.time, selectedId } : undefined}
+              focus={focus}
             />
           </Suspense>
         </main>

@@ -1,5 +1,5 @@
 import { Component, Suspense, useEffect, useMemo, useRef, type ReactNode } from 'react'
-import { Canvas, useFrame } from '@react-three/fiber'
+import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { OrbitControls, useTexture } from '@react-three/drei'
 import * as THREE from 'three'
 import { feature } from 'topojson-client'
@@ -221,6 +221,68 @@ function Aircraft({ flights, selectedId, onSelect }: { flights: SimFlight[]; sel
   )
 }
 
+export interface CameraFocus {
+  key: string // a new key triggers a new fly-to
+  lat: number
+  lng: number
+  distance?: number // camera distance from the globe centre (globe radius is 2)
+}
+
+// Smoothly turns the globe to face a point (a selected aircraft, or the middle of a route).
+// Dragging the globe cancels the move, so the user is never fought.
+function CameraRig({ focus }: { focus: CameraFocus | null }) {
+  const camera = useThree((s) => s.camera)
+  const controls = useThree((s) => s.controls)
+  const goal = useRef<{ dir: THREE.Vector3; dist: number } | null>(null)
+  const lastKey = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (!focus) {
+      lastKey.current = null
+      return
+    }
+    if (focus.key === lastKey.current) return
+    lastKey.current = focus.key
+    const [x, y, z] = toXYZ(focus.lat, focus.lng)
+    goal.current = {
+      dir: new THREE.Vector3(x, y, z).normalize(),
+      dist: focus.distance ?? THREE.MathUtils.clamp(camera.position.length(), 4.4, 6.5),
+    }
+  }, [focus, camera])
+
+  useEffect(() => {
+    const c = controls as unknown as {
+      addEventListener?: (type: string, fn: () => void) => void
+      removeEventListener?: (type: string, fn: () => void) => void
+    } | null
+    if (!c?.addEventListener) return
+    const cancel = () => {
+      goal.current = null
+    }
+    c.addEventListener('start', cancel)
+    return () => c.removeEventListener?.('start', cancel)
+  }, [controls])
+
+  useFrame(() => {
+    const g = goal.current
+    if (!g) return
+    const from = camera.position.clone().normalize()
+    const angle = from.angleTo(g.dir)
+    const len = camera.position.length()
+    if (angle < 0.004 && Math.abs(len - g.dist) < 0.02) {
+      goal.current = null
+      return
+    }
+    if (angle >= 0.004) {
+      const q = new THREE.Quaternion().setFromUnitVectors(from, g.dir)
+      camera.position.applyQuaternion(new THREE.Quaternion().slerp(q, 0.08))
+    }
+    camera.position.setLength(len + (g.dist - len) * 0.08)
+  })
+
+  return null
+}
+
 interface FlightGlobeProps {
   flights: SimFlight[]
   skin: GlobeSkin
@@ -231,9 +293,10 @@ interface FlightGlobeProps {
   paused?: boolean
   className?: string
   live?: { aircraft: LiveAircraft[]; time: number; selectedId: string | null }
+  focus?: CameraFocus | null
 }
 
-export default function FlightGlobe({ flights, skin, selected, onSelect, autoRotateSpeed, showAtmosphere, paused = false, className, live }: FlightGlobeProps) {
+export default function FlightGlobe({ flights, skin, selected, onSelect, autoRotateSpeed, showAtmosphere, paused = false, className, live, focus = null }: FlightGlobeProps) {
   return (
     <div className={cn('relative h-full w-full', className)}>
       <Canvas
@@ -262,7 +325,9 @@ export default function FlightGlobe({ flights, skin, selected, onSelect, autoRot
         <Aircraft flights={flights} selectedId={selected?.id ?? null} onSelect={onSelect} />
         {live && <LiveAircraftLayer aircraft={live.aircraft} time={live.time} selectedId={live.selectedId} onSelect={onSelect} />}
 
+        <CameraRig focus={focus} />
         <OrbitControls
+          makeDefault
           enablePan={false}
           minDistance={3.2}
           maxDistance={12}
