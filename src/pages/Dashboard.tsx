@@ -11,10 +11,21 @@ import {
   GlassSlider,
   GlassSwitch,
 } from '@zakisheriff/liquid-glass'
+import Picker from '@/components/Picker'
+import AeroLogo from '@/components/AeroLogo'
 import Starfield from '@/components/Starfield'
-import { airlineFromCallsign } from '@/lib/airlines'
+import {
+  airlineByIata,
+  airlineByIcao,
+  airlineFromCallsign,
+  callsignPrefix,
+  searchAirlines,
+  type Airline,
+} from '@/lib/airlines'
+import { airportLabel, routeArc, searchAirports, useAirports, type AirportRecord } from '@/lib/airports'
 import { createFlights, filterFlights, statusColor, telemetry } from '@/lib/flights'
-import { extrapolate, filterLive, useFlightInfo, useLiveAircraft, type InfoState } from '@/lib/live'
+import { extrapolate, filterLive, useFlightInfo, useLiveAircraft, type FlightInfo, type InfoState } from '@/lib/live'
+import { routeStatus, useRouteFlights, type RouteFlight } from '@/lib/route'
 import { defaultFilters, type Filters, type FlightStatus, type GlobeMode } from '@/lib/types'
 import type { GlobeSkin } from '@/components/FlightGlobe'
 
@@ -32,9 +43,10 @@ const statusLabel = (s: FlightStatus | 'all') =>
   s === 'all' ? 'Any status' : s[0].toUpperCase() + s.slice(1)
 
 const formatEta = (min: number) => `${Math.floor(min / 60)}h ${String(min % 60).padStart(2, '0')}m`
-const clock = (iso: string | null) =>
-  iso ? new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--:--'
+// aviationstack times are local to each airport (their "+00:00" offset is not real), so show the clock part as-is.
+const clock = (iso: string | null) => (iso ? iso.slice(11, 16) : '--:--')
 const titleCase = (s: string) => s[0].toUpperCase() + s.slice(1)
+const routeKey = (r: RouteFlight) => `${r.flightIata ?? r.callsign}|${r.from.scheduled}`
 
 const GlobeIcon = () => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-5 w-5">
@@ -77,24 +89,26 @@ const Stat = ({ k, v }: { k: string; v: string }) => (
   </div>
 )
 
-// Schedule + status block for a live aircraft (data comes from our server, which calls aviationstack).
+const infoMessages = {
+  none: 'No schedule found for this callsign (private, cargo or military flights often have none).',
+  unconfigured: 'Schedule lookup is not configured on the server yet.',
+  quota: 'Schedule lookups are paused: the monthly provider limit is used up.',
+  error: 'Schedule lookup is temporarily unavailable.',
+}
+
+// Schedule + status block (data comes from our server, which calls aviationstack).
 function ScheduleBlock({ info }: { info: InfoState }) {
   if (info.kind === 'idle') return null
   if (info.kind === 'loading') return <p className="text-xs text-mist">Looking up schedule…</p>
-  if (info.kind !== 'ok') {
-    const msg = {
-      none: 'No schedule found for this callsign (private, cargo or military flights often have none).',
-      unconfigured: 'Schedule lookup is not configured on the server yet.',
-      quota: 'Schedule lookups are paused: the monthly provider limit is used up.',
-      error: 'Schedule lookup is temporarily unavailable.',
-    }[info.kind]
-    return <p className="text-xs text-mist">{msg}</p>
-  }
-  const d = info.data
+  if (info.kind !== 'ok') return <p className="text-xs text-mist">{infoMessages[info.kind]}</p>
+  const d: FlightInfo = info.data
   return (
     <div className="space-y-2 rounded-2xl border border-white/10 bg-white/5 p-3">
       <div className="flex items-center justify-between text-xs text-mist">
-        <span>{d.flightIata ?? 'Schedule'}</span>
+        <span>
+          {d.flightIata ?? 'Schedule'}
+          {d.airline ? ` · ${d.airline}` : ''}
+        </span>
         <span className="rounded-full bg-white/10 px-2 py-0.5 text-foreground">{titleCase(d.status)}</span>
       </div>
       <div className="flex items-center justify-between text-sm">
@@ -119,6 +133,7 @@ function ScheduleBlock({ info }: { info: InfoState }) {
           .filter(Boolean)
           .join(' · ')}
       </p>
+      <p className="text-[11px] text-mist/70">Times are local to each airport.</p>
     </div>
   )
 }
@@ -128,7 +143,11 @@ export default function Dashboard() {
   const [modeIndex, setModeIndex] = useState(0)
   const [navTab, setNavTab] = useState(0)
   const [f, setF] = useState<Filters>(defaultFilters)
+  const [fromAp, setFromAp] = useState<AirportRecord | null>(null)
+  const [toAp, setToAp] = useState<AirportRecord | null>(null)
+  const [airline, setAirline] = useState<Airline | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedRouteKey, setSelectedRouteKey] = useState<string | null>(null)
   const [sheetView, setSheetView] = useState<'search' | 'details' | null>(null)
   const [now, setNow] = useState(() => Date.now())
 
@@ -139,50 +158,105 @@ export default function Dashboard() {
   const mode = modes[modeIndex]
   const set = <K extends keyof Filters>(k: K, v: Filters[K]) => setF((p) => ({ ...p, [k]: v }))
 
-  // Live data from our server; if the server is unreachable we fall back to the demo simulation.
+  // ---- data sources -------------------------------------------------------
+  // Live data from our server; if it is unreachable we fall back to the demo simulation.
   const live = useLiveAircraft()
   const isLive = live.status === 'live' && live.snapshot !== null
   const isDemo = live.status === 'offline'
+  const airports = useAirports()
 
+  // Route search: every flight between the chosen airports today (schedule data, cached on the server).
+  const routeActive = Boolean(fromAp || toAp)
+  const route = useRouteFlights(isLive && fromAp ? fromAp.iata : null, isLive && toAp ? toAp.iata : null)
+  const routeAll = useMemo(() => (route.kind === 'ok' ? route.flights : []), [route])
+
+  const airlineMatches = (callsign: string | null, name: string | null) =>
+    !airline || callsignPrefix(callsign) === airline.icao || (name !== null && name === airline.name)
+
+  const routeShown = useMemo(
+    () => routeAll.filter((r) => airlineMatches(r.callsign, r.airline) && (f.status === 'all' || routeStatus(r) === f.status)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [routeAll, airline, f.status],
+  )
+
+  // ---- what is drawn on the globe ----------------------------------------
   const allFlights = useMemo(() => createFlights(), [])
-  const demoVisible = useMemo(() => (isDemo ? filterFlights(allFlights, f) : []), [isDemo, allFlights, f])
-  const liveAll = live.snapshot?.aircraft
-  const liveVisible = useMemo(() => (liveAll ? filterLive(liveAll, f.query) : []), [liveAll, f.query])
+  const demoVisible = useMemo(() => {
+    if (!isDemo) return []
+    const base = filterFlights(allFlights, { ...f, from: fromAp?.iata ?? '', to: toAp?.iata ?? '', airline: 'all' })
+    return airline ? base.filter((x) => airlineByIata(x.airline)?.icao === airline.icao) : base
+  }, [isDemo, allFlights, f, fromAp, toAp, airline])
 
+  const liveAll = live.snapshot?.aircraft
+  const routeCallsigns = useMemo(
+    () => (routeActive && route.kind === 'ok' ? new Set(routeShown.map((r) => r.callsign).filter(Boolean)) : null),
+    [routeActive, route.kind, routeShown],
+  )
+  const liveVisible = useMemo(() => {
+    if (!liveAll) return []
+    const base = filterLive(liveAll, f.query)
+    return base.filter((a) => (!routeCallsigns || routeCallsigns.has(a.callsign)) && (!airline || callsignPrefix(a.callsign) === airline.icao))
+  }, [liveAll, f.query, routeCallsigns, airline])
+
+  // ---- selection ----------------------------------------------------------
   const demoSelected = useMemo(() => (isDemo ? allFlights.find((x) => x.id === selectedId) ?? null : null), [isDemo, allFlights, selectedId])
   const liveSelected = useMemo(() => (liveAll ? liveAll.find((a) => a.id === selectedId) ?? null : null), [liveAll, selectedId])
+  const selectedRoute = useMemo(() => routeAll.find((r) => routeKey(r) === selectedRouteKey) ?? null, [routeAll, selectedRouteKey])
 
-  const info = useFlightInfo(isLive && liveSelected?.callsign ? liveSelected.callsign : null)
+  // Reuse schedule data we already have before spending provider quota on another lookup.
+  const knownInfo: RouteFlight | null =
+    selectedRoute ?? (liveSelected?.callsign ? routeAll.find((r) => r.callsign === liveSelected.callsign) ?? null : null)
+  const fetched = useFlightInfo(isLive && liveSelected?.callsign && !knownInfo ? liveSelected.callsign : null)
+  const info: InfoState = knownInfo ? { kind: 'ok', data: knownInfo } : fetched
 
-  const filtersActive = isLive
-    ? f.query !== ''
-    : f.from !== '' || f.to !== '' || f.query !== '' || f.status !== 'all' || f.airline !== 'all'
+  // The amber route line: the selected flight's route, else the airports picked in the search.
+  const arc = useMemo(() => {
+    if (!airports) return null
+    const data = info.kind === 'ok' ? info.data : null
+    const a = airports.byIata.get(data?.from.iata ?? fromAp?.iata ?? '')
+    const b = airports.byIata.get(data?.to.iata ?? toAp?.iata ?? '')
+    return a && b && a !== b ? routeArc(a, b) : null
+  }, [airports, info, fromAp, toAp])
+
+  const hasSelection = Boolean(demoSelected || liveSelected || selectedRoute)
 
   // Telemetry refreshes while something is selected; the globe itself animates every frame.
-  const hasSelection = Boolean(demoSelected || liveSelected)
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), hasSelection ? 1000 : 5000)
     return () => clearInterval(id)
   }, [hasSelection])
 
   const demoTel = demoSelected ? telemetry(demoSelected, now) : null
-  const liveTel =
-    liveSelected && live.snapshot
-      ? { ...extrapolate(liveSelected, now / 1000 - live.snapshot.time) }
-      : null
+  const liveTel = liveSelected && live.snapshot ? extrapolate(liveSelected, now / 1000 - live.snapshot.time) : null
   const ageSec = live.snapshot ? Math.max(0, Math.round(now / 1000 - live.snapshot.time)) : 0
 
+  // ---- actions ------------------------------------------------------------
   const resetAll = () => {
     setF(defaultFilters)
+    setFromAp(null)
+    setToAp(null)
+    setAirline(null)
     setSelectedId(null)
+    setSelectedRouteKey(null)
+  }
+
+  const openDetails = () => {
+    if (window.innerWidth < 1280) {
+      setSheetView('details')
+      setNavTab(2)
+    }
   }
 
   const handleSelect = (id: string | null) => {
     setSelectedId(id)
-    if (id && window.innerWidth < 1280) {
-      setSheetView('details')
-      setNavTab(2)
-    }
+    setSelectedRouteKey(null)
+    if (id) openDetails()
+  }
+
+  const pickRouteFlight = (r: RouteFlight) => {
+    setSelectedRouteKey(routeKey(r))
+    setSelectedId(liveAll?.find((a) => a.callsign === r.callsign && r.callsign)?.id ?? null)
+    openDetails()
   }
 
   const handleNavChange = (idx: number) => {
@@ -192,6 +266,7 @@ export default function Dashboard() {
     if (idx === 2) setSheetView('details')
   }
 
+  // ---- pieces of UI -------------------------------------------------------
   const badge = isLive ? (
     <span className="flex items-center gap-1.5 text-xs text-mist">
       <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
@@ -206,11 +281,96 @@ export default function Dashboard() {
     <span className="text-xs text-mist">Connecting to live data…</span>
   )
 
-  const listed = isLive
-    ? liveVisible.slice(0, 6).map((a) => ({ id: a.id, title: a.callsign || a.id, sub: airlineFromCallsign(a.callsign) ?? '', color: '#ffb020' }))
-    : demoVisible.slice(0, 6).map((x) => ({ id: x.id, title: x.callsign, sub: `${x.from.iata} → ${x.to.iata}`, color: statusColor[x.status] }))
-  const total = isLive ? liveAll!.length : allFlights.length
+  // Airlines on the chosen route if we know them, otherwise all major airlines.
+  const airlineSearch = (q: string) => {
+    const onRoute = routeAll
+      .map((r) => airlineByIcao(callsignPrefix(r.callsign)))
+      .filter((a): a is Airline => a !== null)
+    const pool = onRoute.length ? [...new Map(onRoute.map((a) => [a.icao, a])).values()] : undefined
+    return searchAirlines(q, pool)
+  }
+
+  const airportPicker = (label: string, placeholder: string, value: AirportRecord | null, onChange: (a: AirportRecord | null) => void) => (
+    <Picker
+      label={label}
+      placeholder={placeholder}
+      value={value}
+      getText={airportLabel}
+      getKey={(a) => a.iata}
+      search={(q) => searchAirports(airports, q)}
+      renderItem={(a) => (
+        <span className="flex items-baseline justify-between gap-2">
+          <span>
+            <strong className="text-foreground">{a.city}</strong> <span className="text-mist">{a.iata}</span>
+          </span>
+          <span className="truncate text-xs text-mist">{a.country}</span>
+        </span>
+      )}
+      onChange={onChange}
+    />
+  )
+
+  const routeResults = routeActive && isLive && (
+    <div className="space-y-1.5">
+      {route.kind === 'loading' && <p className="text-xs text-mist">Finding flights…</p>}
+      {route.kind === 'ok' && (
+        <p className="text-xs text-mist">
+          {routeShown.length} scheduled flight{routeShown.length === 1 ? '' : 's'} today · {liveVisible.length} airborne now
+        </p>
+      )}
+      {route.kind === 'none' && <p className="text-xs text-mist">No flights found for this route today.</p>}
+      {route.kind === 'unconfigured' && <p className="text-xs text-amber">Route search needs the aviationstack key on the server.</p>}
+      {route.kind === 'quota' && <p className="text-xs text-amber">Route search is paused: the monthly provider limit is used up.</p>}
+      {route.kind === 'error' && <p className="text-xs text-amber">Route search is temporarily unavailable.</p>}
+      <div className="max-h-64 space-y-1.5 overflow-y-auto">
+        {routeShown.map((r) => (
+          <button
+            key={routeKey(r)}
+            onClick={() => pickRouteFlight(r)}
+            className={`w-full rounded-xl border px-3 py-2 text-left text-xs hover:bg-white/10 ${
+              routeKey(r) === selectedRouteKey ? 'border-primary/60 bg-white/10' : 'border-white/10 bg-white/5'
+            }`}
+          >
+            <span className="flex items-center justify-between">
+              <span className="font-semibold text-foreground">{r.flightIata ?? r.callsign}</span>
+              <span className="flex items-center gap-1.5 text-mist">
+                {titleCase(routeStatus(r))}
+                <span className="h-2 w-2 rounded-full" style={{ background: statusColor[routeStatus(r)] }} />
+              </span>
+            </span>
+            <span className="mt-0.5 flex items-center justify-between text-mist">
+              <span>{r.airline ?? 'Unknown airline'}</span>
+              <span>
+                {r.from.iata} {clock(r.from.estimated ?? r.from.scheduled)} → {r.to.iata} {clock(r.to.estimated ?? r.to.scheduled)}
+              </span>
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+
+  const simpleList = !routeActive && (f.query !== '' || airline !== null) && (
+    <div className="max-h-52 space-y-1.5 overflow-y-auto">
+      {(isLive
+        ? liveVisible.slice(0, 6).map((a) => ({ id: a.id, title: a.callsign || a.id, sub: airlineFromCallsign(a.callsign) ?? '', color: '#ffb020' }))
+        : demoVisible.slice(0, 6).map((x) => ({ id: x.id, title: x.callsign, sub: `${x.from.iata} → ${x.to.iata}`, color: statusColor[x.status] }))
+      ).map((x) => (
+        <button
+          key={x.id}
+          onClick={() => handleSelect(x.id)}
+          className="flex w-full items-center justify-between rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-left text-xs hover:bg-white/10"
+        >
+          <span className="font-semibold text-foreground">{x.title}</span>
+          <span className="text-mist">{x.sub}</span>
+          <span className="h-2 w-2 rounded-full" style={{ background: x.color }} />
+        </button>
+      ))}
+    </div>
+  )
+
   const shown = isLive ? liveVisible.length : demoVisible.length
+  const total = isLive ? liveAll!.length : allFlights.length
 
   const filterControls = (
     <div className="space-y-3.5">
@@ -229,25 +389,25 @@ export default function Dashboard() {
       </div>
 
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-1">
-        <GlassInput
-          type="search"
-          intensity={4}
-          placeholder="From (e.g. Mumbai)"
-          value={f.from}
-          onChange={(e) => set('from', e.target.value)}
-          onClear={() => set('from', '')}
-          aria-label="From"
-        />
-        <GlassInput
-          type="search"
-          intensity={4}
-          placeholder="To (e.g. Tokyo)"
-          value={f.to}
-          onChange={(e) => set('to', e.target.value)}
-          onClear={() => set('to', '')}
-          aria-label="To"
-        />
+        {airportPicker('From airport', 'From (city or code)', fromAp, setFromAp)}
+        {airportPicker('To airport', 'To (city or code)', toAp, setToAp)}
       </div>
+
+      <Picker
+        label="Airline"
+        placeholder="All airlines"
+        value={airline}
+        getText={(a) => a.name}
+        getKey={(a) => a.icao}
+        search={airlineSearch}
+        renderItem={(a) => (
+          <span className="flex items-baseline justify-between gap-2">
+            <strong className="text-foreground">{a.name}</strong>
+            <span className="text-xs text-mist">{a.iata}</span>
+          </span>
+        )}
+        onChange={setAirline}
+      />
 
       <GlassInput
         type="search"
@@ -259,12 +419,6 @@ export default function Dashboard() {
         aria-label="Callsign or flight number"
       />
 
-      {isLive && (f.from !== '' || f.to !== '' || f.status !== 'all') && (
-        <p className="text-xs text-amber">
-          Route and status search arrives in Phase 4. Live mode currently filters by callsign.
-        </p>
-      )}
-
       <div className="flex items-center justify-between text-xs text-mist">
         {badge}
         <GlassButton variant="clear" size="sm" onClick={resetAll}>
@@ -272,26 +426,14 @@ export default function Dashboard() {
         </GlassButton>
       </div>
 
-      <div className="border-t border-white/10 pt-3">
-        <p className="mb-2 text-xs text-mist">
-          {shown.toLocaleString()} of {total.toLocaleString()} {isLive ? 'aircraft' : 'flights'}
+      <div className="space-y-2 border-t border-white/10 pt-3">
+        <p className="text-xs text-mist">
+          Showing {shown.toLocaleString()} of {total.toLocaleString()} {isLive ? 'aircraft' : 'flights'}
+          {isDemo && ' (demo data)'}
         </p>
-        {filtersActive && (
-          <div className="max-h-52 space-y-1.5 overflow-y-auto">
-            {listed.map((x) => (
-              <button
-                key={x.id}
-                onClick={() => handleSelect(x.id)}
-                className="flex w-full items-center justify-between rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-left text-xs hover:bg-white/10"
-              >
-                <span className="font-semibold text-foreground">{x.title}</span>
-                <span className="text-mist">{x.sub}</span>
-                <span className="h-2 w-2 rounded-full" style={{ background: x.color }} />
-              </button>
-            ))}
-            {shown === 0 && <p className="text-xs text-mist">No flights match these filters.</p>}
-          </div>
-        )}
+        {routeResults}
+        {simpleList}
+        {shown === 0 && !routeActive && <p className="text-xs text-mist">No flights match these filters.</p>}
       </div>
 
       <div className="space-y-3 border-t border-white/10 pt-3">
@@ -329,7 +471,14 @@ export default function Dashboard() {
       <div className="flex items-center justify-between">
         <h2 className="font-display text-base font-bold">Flight details</h2>
         {hasSelection && (
-          <GlassButton variant="clear" size="sm" onClick={() => setSelectedId(null)}>
+          <GlassButton
+            variant="clear"
+            size="sm"
+            onClick={() => {
+              setSelectedId(null)
+              setSelectedRouteKey(null)
+            }}
+          >
             Clear
           </GlassButton>
         )}
@@ -350,6 +499,13 @@ export default function Dashboard() {
           </dl>
           <p className="text-xs text-mist">
             {liveTel.lat.toFixed(2)}°, {liveTel.lng.toFixed(2)}° · ADS-B via OpenSky, position projected between updates.
+          </p>
+        </div>
+      ) : selectedRoute ? (
+        <div className="space-y-3">
+          <ScheduleBlock info={info} />
+          <p className="text-xs text-mist">
+            No live position for this flight right now. It may not have departed yet, or its transponder isn't being tracked.
           </p>
         </div>
       ) : demoSelected && demoTel ? (
@@ -396,7 +552,7 @@ export default function Dashboard() {
         </div>
       ) : (
         <p className="text-sm text-mist">
-          Tap an aircraft on the globe, or search a callsign, to see its position, telemetry and schedule.
+          Pick a route, tap an aircraft on the globe, or search a callsign to see its position, telemetry and schedule.
         </p>
       )}
     </div>
@@ -406,19 +562,19 @@ export default function Dashboard() {
     <div className="relative flex h-full flex-col overflow-hidden bg-night">
       <Starfield />
 
-      {/* Floating Apple Liquid Glass Header */}
-      <header className="relative z-20 px-3 pt-3 sm:px-4">
-        <GlassCard
-          variant="clear"
-          intensity={5}
-          radius="9999px"
-          padding="8px 14px"
-          className="flex flex-wrap items-center justify-between gap-2"
+      {/* Floating corner controls + centered map-mode toggle */}
+      <header className="pointer-events-none relative z-20 flex items-center justify-between gap-2 px-3 pt-3 sm:px-4">
+        <GlassButton
+          variant="glass"
+          size="sm"
+          onClick={() => navigate('/')}
+          className="pointer-events-auto shrink-0"
+          aria-label="AEROVIEW home"
         >
-          <GlassButton variant="clear" size="sm" onClick={() => navigate('/')}>
-            <span className="font-display text-base font-bold tracking-tight">AEROVIEW</span>
-          </GlassButton>
+          <AeroLogo compactOnMobile />
+        </GlassButton>
 
+        <div className="pointer-events-auto min-w-0">
           <GlassSegmented
             size="sm"
             options={modes.map((m) => m.label)}
@@ -426,19 +582,28 @@ export default function Dashboard() {
             onChange={setModeIndex}
             aria-label="Globe style"
           />
+        </div>
 
+        <div className="pointer-events-auto shrink-0">
           <GlassMenu
-            aria-label="Dashboard options"
+            aria-label="Filter and display options"
             size="sm"
             icon={<SlidersIcon />}
             items={[
+              {
+                label: 'Find flights & filters',
+                onSelect: () => {
+                  setSheetView('search')
+                  setNavTab(1)
+                },
+              },
               { label: 'Auto-rotate globe', checked: autoRotate, onSelect: () => setAutoRotate((v) => !v) },
               { label: 'Atmosphere glow', checked: showAtmosphere, onSelect: () => setShowAtmosphere((v) => !v) },
               { label: 'Reset filters', onSelect: resetAll },
               { label: 'Back to Home', onSelect: () => navigate('/') },
             ]}
           />
-        </GlassCard>
+        </div>
       </header>
 
       {/* Main Content */}
@@ -457,7 +622,7 @@ export default function Dashboard() {
               className="absolute inset-0"
               flights={demoVisible}
               skin={mode.skin}
-              selected={demoSelected}
+              selected={demoSelected ?? arc}
               onSelect={handleSelect}
               autoRotateSpeed={autoRotate ? rotateSpeed : 0}
               showAtmosphere={showAtmosphere}
@@ -475,8 +640,8 @@ export default function Dashboard() {
       </div>
 
       {/* Floating iOS 26 Tab Bar */}
-      <div className="pointer-events-none fixed bottom-4 left-0 right-0 z-30 flex justify-center px-4 lg:hidden">
-        <div className="pointer-events-auto">
+      <div className="pointer-events-none fixed bottom-4 left-0 right-0 z-30 flex justify-center px-3 pb-[env(safe-area-inset-bottom)] lg:hidden">
+        <div className="pointer-events-auto max-w-[calc(100vw-1.5rem)]">
           <GlassNav
             activeIndex={navTab}
             onChange={handleNavChange}

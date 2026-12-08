@@ -6,7 +6,7 @@ import helmet from 'helmet'
 import { z } from 'zod'
 import { config } from './config.js'
 import { getSnapshot, getStatus, startPolling } from './opensky.js'
-import { getUsage, lookupFlight } from './schedule.js'
+import { getUsage, lookupFlight, lookupRoute, type LookupResult } from './schedule.js'
 
 const app = express()
 app.set('trust proxy', config.TRUST_PROXY)
@@ -46,22 +46,12 @@ app.get('/api/aircraft', (req, res) => {
   res.type('application/json').send(snap.json)
 })
 
-// Callsigns are letters and digits only (e.g. AIC306). Strict validation keeps junk out of the upstream request
-// and out of the cache key space.
-const callsignSchema = z.string().trim().toUpperCase().regex(/^[A-Z0-9]{3,8}$/)
-
-// Stricter limit here: each cache miss spends monthly provider quota.
-app.get('/api/flight/:callsign', limiter(20), async (req, res) => {
-  const parsed = callsignSchema.safeParse(req.params.callsign)
-  if (!parsed.success) {
-    res.status(400).json({ error: 'invalid_callsign' })
-    return
-  }
-  const r = await lookupFlight(parsed.data)
+// Maps a lookup outcome to an HTTP response. Shared by the flight and route endpoints.
+function send<T>(res: express.Response, r: LookupResult<T>, wrap: (data: T) => unknown = (d) => d) {
   res.set('Cache-Control', 'no-store')
   switch (r.kind) {
     case 'ok':
-      res.json(r.data)
+      res.json(wrap(r.data))
       return
     case 'none':
       res.status(404).json({ error: 'not_found' })
@@ -75,6 +65,35 @@ app.get('/api/flight/:callsign', limiter(20), async (req, res) => {
     default:
       res.status(502).json({ error: 'upstream_error' })
   }
+}
+
+// Callsigns are letters and digits only (e.g. AIC306). Strict validation keeps junk out of the upstream request
+// and out of the cache key space.
+const callsignSchema = z.string().trim().toUpperCase().regex(/^[A-Z0-9]{3,8}$/)
+
+// Stricter limit here: each cache miss spends monthly provider quota.
+app.get('/api/flight/:callsign', limiter(20), async (req, res) => {
+  const parsed = callsignSchema.safeParse(req.params.callsign)
+  if (!parsed.success) {
+    res.status(400).json({ error: 'invalid_callsign' })
+    return
+  }
+  send(res, await lookupFlight(parsed.data))
+})
+
+// Flights on a route: ?from=BOM&to=HND (either one may be omitted, but not both). IATA codes only.
+const iata = z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/)
+const routeSchema = z
+  .object({ from: iata.optional(), to: iata.optional() })
+  .refine((q) => q.from || q.to, { message: 'from or to is required' })
+
+app.get('/api/route', limiter(10), async (req, res) => {
+  const parsed = routeSchema.safeParse({ from: req.query.from, to: req.query.to })
+  if (!parsed.success) {
+    res.status(400).json({ error: 'invalid_route' })
+    return
+  }
+  send(res, await lookupRoute(parsed.data.from, parsed.data.to), (flights) => ({ flights }))
 })
 
 app.use((_req, res) => {
