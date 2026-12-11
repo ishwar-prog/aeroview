@@ -9,6 +9,7 @@ import { toXYZ } from '@/lib/geo'
 import { cn } from '@/lib/utils'
 import type { LiveAircraft } from '@/lib/live'
 import LiveAircraftLayer from '@/components/LiveAircraftLayer'
+import { outlineMaterial, planeFill, planeOutline, planeScale } from '@/components/planeGeometry'
 
 export type GlobeSkin = 'earth' | 'routes' | 'map'
 
@@ -163,27 +164,29 @@ function AirportDots() {
   )
 }
 
-const cone = new THREE.ConeGeometry(0.024, 0.08, 3)
-
-// One draw call for every demo aircraft (instanced mesh). Positions are recomputed each frame from the flight's route.
+// One draw call per mesh for every demo aircraft (plane + outline). Positions come from each flight's route.
 function Aircraft({ flights, selectedId, onSelect }: { flights: SimFlight[]; selectedId: string | null; onSelect: (id: string) => void }) {
-  const ref = useRef<THREE.InstancedMesh>(null)
+  const fillRef = useRef<THREE.InstancedMesh>(null)
+  const outlineRef = useRef<THREE.InstancedMesh>(null)
   const tmp = useMemo(
     () => ({ m: new THREE.Matrix4(), p: new THREE.Vector3(), x: new THREE.Vector3(), y: new THREE.Vector3(), z: new THREE.Vector3(), c: new THREE.Color() }),
     [],
   )
 
   useEffect(() => {
-    const mesh = ref.current
-    if (!mesh) return
-    flights.forEach((f, i) => mesh.setColorAt(i, tmp.c.set(statusColor[f.status])))
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+    const fill = fillRef.current
+    const outline = outlineRef.current
+    if (!fill || !outline) return
+    outline.instanceMatrix = fill.instanceMatrix // one set of positions drives both meshes
+    flights.forEach((f, i) => fill.setColorAt(i, tmp.c.set(statusColor[f.status])))
+    if (fill.instanceColor) fill.instanceColor.needsUpdate = true
   }, [flights, tmp])
 
-  useFrame(() => {
-    const mesh = ref.current
+  useFrame(({ camera }) => {
+    const mesh = fillRef.current
     if (!mesh) return
     const now = Date.now()
+    const size = planeScale(camera.position.length())
     const { m, p, x, y, z } = tmp
     flights.forEach((f, i) => {
       const t = progress(f, now)
@@ -195,10 +198,10 @@ function Aircraft({ flights, selectedId, onSelect }: { flights: SimFlight[]; sel
       z.copy(p).normalize()
       x.crossVectors(y, z).normalize()
       z.crossVectors(x, y)
-      const s = f.id === selectedId ? 1.9 : 1
-      x.multiplyScalar(s)
-      y.multiplyScalar(s)
-      z.multiplyScalar(s)
+      const k = size * (f.id === selectedId ? 2.2 : 1)
+      x.multiplyScalar(k)
+      y.multiplyScalar(k)
+      z.multiplyScalar(k)
       m.makeBasis(x, y, z).setPosition(p)
       mesh.setMatrixAt(i, m)
     })
@@ -206,18 +209,20 @@ function Aircraft({ flights, selectedId, onSelect }: { flights: SimFlight[]; sel
   })
 
   return (
-    <instancedMesh
-      key={flights.length}
-      ref={ref}
-      args={[cone, undefined, flights.length]}
-      frustumCulled={false}
-      onClick={(e) => {
-        e.stopPropagation()
-        if (e.instanceId !== undefined) onSelect(flights[e.instanceId].id)
-      }}
-    >
-      <meshBasicMaterial toneMapped={false} />
-    </instancedMesh>
+    <group key={flights.length}>
+      <instancedMesh ref={outlineRef} args={[planeOutline, outlineMaterial, flights.length]} frustumCulled={false} raycast={() => null} />
+      <instancedMesh
+        ref={fillRef}
+        args={[planeFill, undefined, flights.length]}
+        frustumCulled={false}
+        onClick={(e) => {
+          e.stopPropagation()
+          if (e.instanceId !== undefined) onSelect(flights[e.instanceId].id)
+        }}
+      >
+        <meshBasicMaterial toneMapped={false} side={THREE.DoubleSide} />
+      </instancedMesh>
+    </group>
   )
 }
 

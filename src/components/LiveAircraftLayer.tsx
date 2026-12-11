@@ -2,10 +2,11 @@ import { useEffect, useMemo, useRef } from 'react'
 import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
 import { prepare, type LiveAircraft } from '@/lib/live'
+import { outlineMaterial, planeFill, planeOutline, planeScale } from './planeGeometry'
 
 const R = 2
 const MAX = 20000
-const cone = new THREE.ConeGeometry(0.02, 0.07, 3)
+const PLANE_COLOR = '#ffa07a'
 
 interface Props {
   aircraft: LiveAircraft[]
@@ -14,10 +15,12 @@ interface Props {
   onSelect: (id: string) => void
 }
 
-// All live aircraft in a single instanced mesh. Each frame, every plane is moved forward along its heading
-// from the snapshot position, so thousands of aircraft glide smoothly between 2-minute data updates.
+// All live aircraft in two instanced meshes (the plane and its dark outline share one set of positions).
+// Each frame, every plane is moved forward along its heading from the snapshot position, so thousands of
+// aircraft glide smoothly between 2-minute data updates.
 export default function LiveAircraftLayer({ aircraft, time, selectedId, onSelect }: Props) {
-  const ref = useRef<THREE.InstancedMesh>(null)
+  const fillRef = useRef<THREE.InstancedMesh>(null)
+  const outlineRef = useRef<THREE.InstancedMesh>(null)
   const prep = useMemo(() => prepare(aircraft.slice(0, MAX)), [aircraft])
   const tmp = useMemo(
     () => ({ m: new THREE.Matrix4(), p: new THREE.Vector3(), x: new THREE.Vector3(), y: new THREE.Vector3(), z: new THREE.Vector3() }),
@@ -26,17 +29,24 @@ export default function LiveAircraftLayer({ aircraft, time, selectedId, onSelect
   const selectedIndex = useMemo(() => (selectedId ? aircraft.findIndex((a) => a.id === selectedId) : -1), [aircraft, selectedId])
 
   useEffect(() => {
+    const fill = fillRef.current
+    const outline = outlineRef.current
+    if (!fill || !outline) return
+    outline.instanceMatrix = fill.instanceMatrix // one set of positions drives both meshes
     // Picking uses a fixed bounding sphere around the globe; the auto-computed one goes stale as planes move.
-    if (ref.current) ref.current.boundingSphere = new THREE.Sphere(new THREE.Vector3(), R * 1.3)
+    fill.boundingSphere = new THREE.Sphere(new THREE.Vector3(), R * 1.3)
   }, [])
 
-  useFrame(() => {
-    const mesh = ref.current
-    if (!mesh) return
+  useFrame(({ camera }) => {
+    const mesh = fillRef.current
+    const outline = outlineRef.current
+    if (!mesh || !outline) return
     const dt = Math.min(Math.max(Date.now() / 1000 - time, 0), 900)
+    const size = planeScale(camera.position.length())
     const { n, p, d, lift, w } = prep
     const { m, p: pos, x, y, z } = tmp
     mesh.count = n
+    outline.count = n
     for (let i = 0; i < n; i++) {
       const i3 = i * 3
       const th = w[i] * dt
@@ -51,7 +61,7 @@ export default function LiveAircraftLayer({ aircraft, time, selectedId, onSelect
       z.set(px, py, pz)
       x.crossVectors(y, z).normalize()
       z.crossVectors(x, y)
-      const k = i === selectedIndex ? 3 : 1
+      const k = size * (i === selectedIndex ? 2.4 : 1)
       x.multiplyScalar(k)
       y.multiplyScalar(k)
       z.multiplyScalar(k)
@@ -62,16 +72,19 @@ export default function LiveAircraftLayer({ aircraft, time, selectedId, onSelect
   })
 
   return (
-    <instancedMesh
-      ref={ref}
-      args={[cone, undefined, MAX]}
-      frustumCulled={false}
-      onClick={(e) => {
-        e.stopPropagation()
-        if (e.instanceId !== undefined && aircraft[e.instanceId]) onSelect(aircraft[e.instanceId].id)
-      }}
-    >
-      <meshBasicMaterial color="#ffb020" toneMapped={false} />
-    </instancedMesh>
+    <>
+      <instancedMesh ref={outlineRef} args={[planeOutline, outlineMaterial, MAX]} frustumCulled={false} raycast={() => null} />
+      <instancedMesh
+        ref={fillRef}
+        args={[planeFill, undefined, MAX]}
+        frustumCulled={false}
+        onClick={(e) => {
+          e.stopPropagation()
+          if (e.instanceId !== undefined && aircraft[e.instanceId]) onSelect(aircraft[e.instanceId].id)
+        }}
+      >
+        <meshBasicMaterial color={PLANE_COLOR} side={THREE.DoubleSide} toneMapped={false} />
+      </instancedMesh>
+    </>
   )
 }

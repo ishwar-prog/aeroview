@@ -33,9 +33,9 @@ Regenerate the airport list (needs internet): `node scripts/build-airport.mjs`
 ## Structure
 ```
 src/
-  components/   FlightGlobe, LiveAircraftLayer, FlightDetails, Picker, AeroLogo, Starfield, ui/
+  components/   FlightGlobe, LiveAircraftLayer, planeGeometry, FlightDetails, Favourites, Picker, AeroLogo, Starfield, ui/
   pages/        Landing, Dashboard
-  lib/          live data, route search, airports, airlines, progress/ETA, geo math
+  lib/          live data, route search, airports, airlines, progress/ETA, favourites, preferences, storage, geo math
   data/         airports.json (generated)
 server/src/     config, opensky poller, aviationstack lookups, API routes
 scripts/        data generation
@@ -49,7 +49,9 @@ scripts/        data generation
 | `GET /api/route?from=BOM&to=HND` | Flights on a route today |
 | `GET /api/health` | Poller status and schedule-quota usage |
 
-## Security notes
+## Privacy and security notes
+- Favourites and preferences are saved in the browser only (`localStorage`); nothing about users is sent to a server
+- Stored data is validated on every read, and list sizes are capped
 - Provider keys exist only in `server/.env`; nothing secret is `VITE_`-prefixed
 - Inputs validated before use as cache keys or upstream parameters
 - Per-IP rate limits plus one hard monthly budget for schedule lookups
@@ -64,7 +66,7 @@ scripts/        data generation
 - [x] 3. API integration: OpenSky live positions, aviationstack schedules
 - [x] 4. Flight discovery: airport and airline search, route flights
 - [x] 5. Flight details: route progress, ETA, flight phase, camera fly-to
-- [ ] 6. Personalization: favourite flights and airlines, saved preferences
+- [x] 6. Personalization: favourites (flights, airlines, routes), saved preferences, airliner icon
 - [ ] 7. Booking: external airline and booking-site redirects
 - [ ] 8. Launch: self-hosted textures, deploy, security pass, SEO, attributions
 

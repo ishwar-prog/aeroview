@@ -14,6 +14,7 @@ import {
 import Picker from '@/components/Picker'
 import AeroLogo from '@/components/AeroLogo'
 import FlightDetails from '@/components/FlightDetails'
+import { FavouritesPanel, SaveRow } from '@/components/Favourites'
 import Starfield from '@/components/Starfield'
 import {
   airlineByIata,
@@ -28,6 +29,8 @@ import { createFlights, filterFlights, statusColor, telemetry } from '@/lib/flig
 import { clock, statusLabel, titleCase } from '@/lib/format'
 import { slerp, toLatLng } from '@/lib/geo'
 import { extrapolate, filterLive, useFlightInfo, useLiveAircraft, type InfoState } from '@/lib/live'
+import { makeFavFlight, useFavourites, type FavFlight, type FavRoute } from '@/lib/favourites'
+import { usePreferences } from '@/lib/preferences'
 import { flightProgress } from '@/lib/progress'
 import { routeStatus, useRouteFlights, type RouteFlight } from '@/lib/route'
 import { defaultFilters, type Filters, type FlightStatus, type GlobeMode } from '@/lib/types'
@@ -81,7 +84,6 @@ const FilterIcon = () => (
 
 export default function Dashboard() {
   const navigate = useNavigate()
-  const [modeIndex, setModeIndex] = useState(0)
   const [navTab, setNavTab] = useState(0)
   const [f, setF] = useState<Filters>(defaultFilters)
   const [fromAp, setFromAp] = useState<AirportRecord | null>(null)
@@ -92,9 +94,17 @@ export default function Dashboard() {
   const [sheetView, setSheetView] = useState<'search' | 'details' | null>(null)
   const [now, setNow] = useState(() => Date.now())
 
-  const [autoRotate, setAutoRotate] = useState(true)
-  const [rotateSpeed, setRotateSpeed] = useState(0.3)
-  const [showAtmosphere, setShowAtmosphere] = useState(true)
+  // Globe style, rotation and glow are remembered between visits.
+  const { prefs, update } = usePreferences()
+  const modeIndex = prefs.mode
+  const autoRotate = prefs.autoRotate
+  const rotateSpeed = prefs.rotateSpeed
+  const showAtmosphere = prefs.atmosphere
+  const setModeIndex = (mode: number) => update({ mode })
+  const setRotateSpeed = (v: number) => update({ rotateSpeed: v })
+  const setAutoRotate = (v: boolean | ((p: boolean) => boolean)) => update({ autoRotate: typeof v === 'function' ? v(prefs.autoRotate) : v })
+  const setShowAtmosphere = (v: boolean | ((p: boolean) => boolean)) => update({ atmosphere: typeof v === 'function' ? v(prefs.atmosphere) : v })
+  const fav = useFavourites()
 
   const mode = modes[modeIndex]
   const set = <K extends keyof Filters>(k: K, v: Filters[K]) => setF((p) => ({ ...p, [k]: v }))
@@ -161,6 +171,19 @@ export default function Dashboard() {
 
   const hasSelection = Boolean(demoSelected || liveSelected || selectedRoute)
 
+  // The flight that the star in the details panel would save.
+  const favInfo = info.kind === 'ok' ? info.data : null
+  const currentFlight: FavFlight | null =
+    liveSelected || selectedRoute
+      ? makeFavFlight({
+          callsign: liveSelected?.callsign || selectedRoute?.callsign || null,
+          flightIata: favInfo?.flightIata ?? null,
+          airline: favInfo?.airline ?? (liveSelected ? airlineFromCallsign(liveSelected.callsign) : null),
+          from: favInfo?.from.iata ?? null,
+          to: favInfo?.to.iata ?? null,
+        })
+      : null
+
   // Telemetry refreshes while something is selected; the globe itself animates every frame.
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), hasSelection ? 1000 : 5000)
@@ -221,6 +244,26 @@ export default function Dashboard() {
     setSelectedRouteKey(routeKey(r))
     setSelectedId(liveAll?.find((a) => a.callsign === r.callsign && r.callsign)?.id ?? null)
     openDetails()
+  }
+
+  // Tapping a saved airline, route or flight restores that search.
+  const openFavAirline = (icao: string) => setAirline(airlineByIcao(icao))
+
+  const openFavRoute = (r: FavRoute) => {
+    setFromAp(airports?.byIata.get(r.from) ?? null)
+    setToAp(airports?.byIata.get(r.to) ?? null)
+    setSelectedId(null)
+    setSelectedRouteKey(null)
+  }
+
+  const openFavFlight = (fl: FavFlight) => {
+    const match = fl.callsign ? liveAll?.find((a) => a.callsign === fl.callsign) : undefined
+    if (match) {
+      handleSelect(match.id)
+      return
+    }
+    // Not airborne right now: show its route so the schedule is one tap away.
+    if (fl.from && fl.to && airports) openFavRoute({ from: fl.from, to: fl.to })
   }
 
   const handleNavChange = (idx: number) => {
@@ -357,6 +400,12 @@ export default function Dashboard() {
         {airportPicker('To airport', 'To (city or code)', toAp, setToAp)}
       </div>
 
+      {fromAp && toAp && (
+        <SaveRow active={fav.hasRoute(fromAp.iata, toAp.iata)} onClick={() => fav.toggleRoute(fromAp.iata, toAp.iata)}>
+          {fav.hasRoute(fromAp.iata, toAp.iata) ? 'Route saved' : `Save route ${fromAp.iata} → ${toAp.iata}`}
+        </SaveRow>
+      )}
+
       <Picker
         label="Airline"
         placeholder="All airlines"
@@ -372,6 +421,12 @@ export default function Dashboard() {
         )}
         onChange={setAirline}
       />
+
+      {airline && (
+        <SaveRow active={fav.hasAirline(airline.icao)} onClick={() => fav.toggleAirline(airline.icao)}>
+          {fav.hasAirline(airline.icao) ? `${airline.name} is a favourite` : `Add ${airline.name} to favourites`}
+        </SaveRow>
+      )}
 
       <GlassInput
         type="search"
@@ -399,6 +454,16 @@ export default function Dashboard() {
         {simpleList}
         {shown === 0 && !routeActive && <p className="text-xs text-mist">No flights match these filters.</p>}
       </div>
+
+      <FavouritesPanel
+        favs={fav.favs}
+        onOpenAirline={openFavAirline}
+        onRemoveAirline={fav.toggleAirline}
+        onOpenRoute={openFavRoute}
+        onRemoveRoute={(r) => fav.toggleRoute(r.from, r.to)}
+        onOpenFlight={openFavFlight}
+        onRemoveFlight={fav.toggleFlight}
+      />
 
       <div className="space-y-3 border-t border-white/10 pt-3">
         <div className="flex items-center justify-between">
@@ -442,6 +507,7 @@ export default function Dashboard() {
       progress={progress}
       routeOnly={Boolean(selectedRoute)}
       demo={demoSelected && demoTel ? { flight: demoSelected, tel: demoTel } : null}
+      favourite={currentFlight ? { active: fav.hasFlight(currentFlight.key), onToggle: () => fav.toggleFlight(currentFlight) } : null}
     />
   )
 
