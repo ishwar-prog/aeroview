@@ -157,7 +157,7 @@ export function ScrollGlobe({ sections, globeConfig = defaultGlobeConfig, classN
       {/* Globe */}
       <div
         ref={globeWrapperRef}
-        className="fixed z-10 pointer-events-none will-change-transform transition-all duration-[1400ms] ease-[cubic-bezier(0.23,1,0.32,1)]"
+        className="fixed z-10 pointer-events-none will-change-transform transition-[transform,opacity] duration-[1400ms] ease-[cubic-bezier(0.23,1,0.32,1)]"
         style={{
           transform: toTransform(positions[0]),
           opacity: 0.85,

@@ -1,5 +1,4 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
 import {
   GlassButton,
   GlassCard,
@@ -30,6 +29,7 @@ import { clock, statusLabel, titleCase } from '@/lib/format'
 import { slerp, toLatLng } from '@/lib/geo'
 import { extrapolate, filterLive, useFlightInfo, useLiveAircraft, type InfoState } from '@/lib/live'
 import { makeFavFlight, useFavourites, type FavFlight, type FavRoute } from '@/lib/favourites'
+import { useSmoothNavigate } from '@/lib/navigation'
 import { usePreferences } from '@/lib/preferences'
 import { flightProgress } from '@/lib/progress'
 import { routeStatus, useRouteFlights, type RouteFlight } from '@/lib/route'
@@ -83,7 +83,7 @@ const FilterIcon = () => (
 )
 
 export default function Dashboard() {
-  const navigate = useNavigate()
+  const navigate = useSmoothNavigate()
   const [navTab, setNavTab] = useState(0)
   const [f, setF] = useState<Filters>(defaultFilters)
   const [fromAp, setFromAp] = useState<AirportRecord | null>(null)
@@ -184,11 +184,24 @@ export default function Dashboard() {
         })
       : null
 
-  // Telemetry refreshes while something is selected; the globe itself animates every frame.
+  // Telemetry refreshes while something is selected (or live age counter is shown); pauses when tab is hidden.
   useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), hasSelection ? 1000 : 5000)
-    return () => clearInterval(id)
-  }, [hasSelection])
+    if (!hasSelection && !isLive) return
+    let id = 0
+    const ms = hasSelection ? 1000 : 5000
+    const start = () => {
+      clearInterval(id)
+      if (!document.hidden) id = window.setInterval(() => setNow(Date.now()), ms)
+    }
+    const stop = () => clearInterval(id)
+    const onVis = () => (document.hidden ? stop() : start())
+    start()
+    document.addEventListener('visibilitychange', onVis)
+    return () => {
+      stop()
+      document.removeEventListener('visibilitychange', onVis)
+    }
+  }, [hasSelection, isLive])
 
   const demoTel = demoSelected ? telemetry(demoSelected, now) : null
   const liveTel = liveSelected && live.snapshot ? extrapolate(liveSelected, now / 1000 - live.snapshot.time) : null
@@ -512,7 +525,7 @@ export default function Dashboard() {
   )
 
   return (
-    <div className="relative flex h-full flex-col overflow-hidden bg-night">
+    <div className="page-enter relative flex h-full flex-col overflow-hidden bg-night">
       <Starfield />
 
       {/* Floating corner controls + centered map-mode toggle */}

@@ -45,7 +45,7 @@ export function useLiveAircraft(pollMs = 30_000): LiveState {
     let alive = true
     let timer = 0
     let etag: string | null = null
-    const ctrl = new AbortController()
+    let ctrl = new AbortController()
 
     const tick = async () => {
       let next = pollMs
@@ -63,17 +63,42 @@ export function useLiveAircraft(pollMs = 30_000): LiveState {
           throw new Error(String(res.status))
         }
       } catch {
-        if (!alive) return
+        if (!alive || ctrl.signal.aborted) return
         setState((s) => (s.snapshot ? s : { status: 'offline', snapshot: null }))
         next = 15_000
       }
-      if (alive) timer = window.setTimeout(tick, next)
+      if (alive && !document.hidden) timer = window.setTimeout(tick, next)
     }
-    void tick()
-    return () => {
-      alive = false
+
+    const pause = () => {
       ctrl.abort()
       window.clearTimeout(timer)
+      timer = 0
+    }
+    const resume = () => {
+      if (!alive || document.hidden) return
+      pause()
+      ctrl = new AbortController()
+      void tick()
+    }
+    const onVis = () => {
+      if (document.hidden) pause()
+      else resume()
+    }
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) resume()
+    }
+
+    void tick()
+    document.addEventListener('visibilitychange', onVis)
+    window.addEventListener('pagehide', pause)
+    window.addEventListener('pageshow', onPageShow)
+    return () => {
+      alive = false
+      pause()
+      document.removeEventListener('visibilitychange', onVis)
+      window.removeEventListener('pagehide', pause)
+      window.removeEventListener('pageshow', onPageShow)
     }
   }, [pollMs])
 

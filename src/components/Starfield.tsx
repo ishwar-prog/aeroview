@@ -95,16 +95,32 @@ export default function Starfield() {
       if (!reduce && !document.hidden) raf = requestAnimationFrame(draw)
     }
 
-    const onVis = () => {
+    const start = () => {
+      cancelAnimationFrame(raf)
       if (!document.hidden && !reduce) raf = requestAnimationFrame(draw)
+    }
+    const stop = () => {
+      cancelAnimationFrame(raf)
+      raf = 0
+    }
+    const onVis = () => {
+      if (document.hidden) stop()
+      else start()
+    }
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) start()
     }
     resize()
     raf = requestAnimationFrame(draw)
     window.addEventListener('resize', resize)
+    window.addEventListener('pagehide', stop)
+    window.addEventListener('pageshow', onPageShow)
     document.addEventListener('visibilitychange', onVis)
     return () => {
-      cancelAnimationFrame(raf)
+      stop()
       window.removeEventListener('resize', resize)
+      window.removeEventListener('pagehide', stop)
+      window.removeEventListener('pageshow', onPageShow)
       document.removeEventListener('visibilitychange', onVis)
     }
   }, [])

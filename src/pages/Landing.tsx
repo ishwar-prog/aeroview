@@ -1,12 +1,27 @@
-import { useNavigate } from 'react-router-dom'
+import { useEffect } from 'react'
 import { GlassButton } from '@zakisheriff/liquid-glass'
 import AeroLogo from '@/components/AeroLogo'
 import Starfield from '@/components/Starfield'
 import { ScrollGlobe, type ScrollGlobeSection } from '@/components/ui/scroll-globe'
+import { loadDashboard, useSmoothNavigate } from '@/lib/navigation'
 
 export default function Landing() {
-  const navigate = useNavigate()
+  const navigate = useSmoothNavigate()
   const enter = () => navigate('/dashboard')
+
+  // Prefetch the Dashboard chunk during browser idle time so entering is instant without blocking initial load.
+  useEffect(() => {
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
+      cancelIdleCallback?: (id: number) => void
+    }
+    if (win.requestIdleCallback) {
+      const id = win.requestIdleCallback(() => void loadDashboard(), { timeout: 2500 })
+      return () => win.cancelIdleCallback?.(id)
+    }
+    const t = window.setTimeout(() => void loadDashboard(), 1500)
+    return () => window.clearTimeout(t)
+  }, [])
 
   const sections: ScrollGlobeSection[] = [
     {
@@ -53,17 +68,25 @@ export default function Landing() {
   ]
 
   return (
-    <>
+    <div className="page-enter">
       <Starfield />
       <header className="pointer-events-none fixed top-4 left-4 right-4 z-40 mx-auto flex max-w-6xl items-center justify-between gap-3">
         <GlassButton variant="glass" size="sm" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })} className="pointer-events-auto" aria-label="AEROVIEW home">
           <AeroLogo />
         </GlassButton>
-        <GlassButton variant="tinted" tint="#ffb020" size="sm" onClick={enter} className="pointer-events-auto">
+        <GlassButton
+          variant="tinted"
+          tint="#ffb020"
+          size="sm"
+          onClick={enter}
+          onPointerEnter={() => void loadDashboard()}
+          onFocus={() => void loadDashboard()}
+          className="pointer-events-auto"
+        >
           Open Dashboard
         </GlassButton>
       </header>
       <ScrollGlobe sections={sections} className="bg-transparent" />
-    </>
+    </div>
   )
 }
