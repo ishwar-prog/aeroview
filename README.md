@@ -33,9 +33,9 @@ Regenerate the airport list (needs internet): `node scripts/build-airport.mjs`
 ## Structure
 ```
 src/
-  components/   FlightGlobe, LiveAircraftLayer, planeGeometry, FlightDetails, Favourites, Picker, AeroLogo, Starfield, ui/
+  components/   FlightGlobe, LiveAircraftLayer, planeGeometry, FlightDetails, BookingCard, Favourites, Picker, AeroLogo, Starfield, ui/
   pages/        Landing, Dashboard
-  lib/          live data, route search, airports, airlines, progress/ETA, favourites, preferences, storage, geo math
+  lib/          live data, route search, airports, airlines, progress/ETA, booking links, favourites, preferences, storage, geo math
   data/         airports.json (generated)
 server/src/     config, opensky poller, aviationstack lookups, API routes
 scripts/        data generation
@@ -48,6 +48,9 @@ scripts/        data generation
 | `GET /api/flight/:callsign` | Schedule and status for one flight |
 | `GET /api/route?from=BOM&to=HND` | Flights on a route today |
 | `GET /api/health` | Poller status and schedule-quota usage |
+
+## Booking
+AEROVIEW does not sell tickets. The flight details link out to the airline's own site and to Google Flights, Skyscanner and Kayak with the route and date prefilled (`src/lib/booking.ts`). Links are built only from validated airport codes, a real calendar date and fixed hosts, open in a new tab with `noopener noreferrer`, and never include text from an API. If an affiliate programme is added later, add `sponsored` to the link `rel` and disclose it.
 
 ## Privacy and security notes
 - Favourites and preferences are saved in the browser only (`localStorage`); nothing about users is sent to a server
@@ -67,7 +70,7 @@ scripts/        data generation
 - [x] 4. Flight discovery: airport and airline search, route flights
 - [x] 5. Flight details: route progress, ETA, flight phase, camera fly-to
 - [x] 6. Personalization: favourites (flights, airlines, routes), saved preferences, airliner icon
-- [ ] 7. Booking: external airline and booking-site redirects
+- [x] 7. Booking: airline site and comparison-site links with route and date prefilled
 - [ ] 8. Launch: self-hosted textures, deploy, security pass, SEO, attributions
 
 ## Data attributions

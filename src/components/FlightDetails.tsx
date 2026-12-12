@@ -5,6 +5,7 @@ import { clock, formatDuration, formatKm, statusLabel, titleCase } from '@/lib/f
 import type { LiveAircraft, FlightInfo, InfoState } from '@/lib/live'
 import { flightPhase, type FlightProgress } from '@/lib/progress'
 import { StarButton } from '@/components/Favourites'
+import BookingSection from '@/components/BookingCard'
 
 const Stat = ({ k, v }: { k: string; v: string }) => (
   <div className="rounded-xl border border-white/10 bg-white/5 px-3 py-2">
@@ -148,6 +149,7 @@ export default function FlightDetails({ hasSelection, onClear, info, live, progr
           </div>
           <ScheduleBlock info={info} />
           {progress && <ProgressCard progress={progress} info={info} />}
+          <BookingSection info={info} callsign={live.aircraft.callsign} />
           <dl className="grid grid-cols-2 gap-2 text-sm">
             <Stat k="Altitude" v={`${Math.round(live.aircraft.altM * 3.28084).toLocaleString()} ft`} />
             <Stat k="Speed" v={`${Math.round(live.aircraft.velMs * 1.94384)} kt`} />
@@ -161,6 +163,7 @@ export default function FlightDetails({ hasSelection, onClear, info, live, progr
       ) : routeOnly ? (
         <div className="space-y-3">
           <ScheduleBlock info={info} />
+          <BookingSection info={info} callsign={null} />
           <p className="text-xs text-mist">
             No live position for this flight right now. It may not have departed yet, or its transponder isn't being tracked.
           </p>
@@ -214,4 +217,4 @@ export default function FlightDetails({ hasSelection, onClear, info, live, progr
       )}
     </div>
   )
-} 
+}
