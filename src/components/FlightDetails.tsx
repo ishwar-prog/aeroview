@@ -4,6 +4,7 @@ import { statusColor, type telemetry, type SimFlight } from '@/lib/flights'
 import { clock, formatDuration, formatKm, statusLabel, titleCase } from '@/lib/format'
 import type { LiveAircraft, FlightInfo, InfoState } from '@/lib/live'
 import { flightPhase, type FlightProgress } from '@/lib/progress'
+import { StarButton } from '@/components/Favourites'
 
 const Stat = ({ k, v }: { k: string; v: string }) => (
   <div className="rounded-xl border border-white/10 bg-white/5 px-3 py-2">
@@ -107,17 +108,27 @@ interface Props {
   progress: FlightProgress | null
   routeOnly: boolean
   demo: { flight: SimFlight; tel: ReturnType<typeof telemetry> } | null
+  favourite?: { active: boolean; onToggle: () => void } | null
 }
 
-export default function FlightDetails({ hasSelection, onClear, info, live, progress, routeOnly, demo }: Props) {
+export default function FlightDetails({ hasSelection, onClear, info, live, progress, routeOnly, demo, favourite = null }: Props) {
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
         <h2 className="font-display text-base font-bold">Flight details</h2>
         {hasSelection && (
-          <GlassButton variant="clear" size="sm" onClick={onClear}>
-            Clear
-          </GlassButton>
+          <div className="flex items-center gap-1">
+            {favourite && (
+              <StarButton
+                active={favourite.active}
+                onClick={favourite.onToggle}
+                label={favourite.active ? 'Remove from favourites' : 'Save to favourites'}
+              />
+            )}
+            <GlassButton variant="clear" size="sm" onClick={onClear}>
+              Clear
+            </GlassButton>
+          </div>
         )}
       </div>
 
@@ -203,4 +214,4 @@ export default function FlightDetails({ hasSelection, onClear, info, live, progr
       )}
     </div>
   )
-}
+} 
