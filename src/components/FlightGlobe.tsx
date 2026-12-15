@@ -14,8 +14,8 @@ import { outlineMaterial, planeFill, planeOutline, planeScale } from '@/componen
 export type GlobeSkin = 'earth' | 'routes' | 'map'
 
 const R = 2
-// TODO before launch: download this image into /public/textures and point to it, so the hero doesn't depend on a third-party CDN.
-const EARTH_URL = 'https://cdn.21st.dev/assets/localized/228deba2e4b600146bdcb6cfa359b8ead6aacc2b1c13550a29cd82824cfa1c01.jpg'
+// Self-hosted (served from /public/textures), so the globe doesn't depend on a third-party CDN.
+const EARTH_URL = '/textures/earth.jpg'
 
 const palettes = {
   map: { ocean: '#0b1226', land: '#c9cdd6', border: '#8d95a8' },

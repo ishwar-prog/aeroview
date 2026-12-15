@@ -7,10 +7,43 @@ import { z } from 'zod'
 import { config } from './config.js'
 import { getSnapshot, getStatus, startPolling } from './opensky.js'
 import { getUsage, lookupFlight, lookupRoute, type LookupResult } from './schedule.js'
+import { installWeb } from './web.js'
 
 const app = express()
 app.set('trust proxy', config.TRUST_PROXY)
-app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }))
+
+// Everything the site loads comes from our own origin, plus Google Fonts for the typeface.
+// 'unsafe-inline' for styles is needed because the UI sets inline style attributes; scripts stay locked to self.
+const csp = {
+  useDefaults: false,
+  reportOnly: config.CSP_MODE === 'report-only',
+  directives: {
+    defaultSrc: ["'self'"],
+    scriptSrc: ["'self'"],
+    styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+    fontSrc: ["'self'", 'https://fonts.gstatic.com'],
+    imgSrc: ["'self'", 'data:', 'blob:'],
+    connectSrc: ["'self'"],
+    workerSrc: ["'self'", 'blob:'],
+    objectSrc: ["'none'"],
+    baseUri: ["'self'"],
+    formAction: ["'self'"],
+    frameAncestors: ["'none'"],
+    upgradeInsecureRequests: [],
+  },
+}
+
+app.use(
+  helmet({
+    contentSecurityPolicy: config.CSP_MODE === 'off' ? false : csp,
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+  }),
+)
+app.use((_req, res, next) => {
+  // Browser features this site never uses stay switched off, even if a script tried.
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()')
+  next()
+})
 app.use(
   cors({
     // Only the frontend origins listed in CORS_ORIGINS may call this API from a browser.
@@ -20,6 +53,11 @@ app.use(
   }),
 )
 app.use(compression())
+
+// Plain liveness check for the hosting platform (no secrets, no upstream calls).
+app.get('/healthz', (_req, res) => {
+  res.set('Cache-Control', 'no-store').type('text/plain').send('ok')
+})
 
 const limiter = (limit: number) =>
   rateLimit({ windowMs: 60_000, limit, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'rate_limited' } })
@@ -96,6 +134,14 @@ app.get('/api/route', limiter(10), async (req, res) => {
   send(res, await lookupRoute(parsed.data.from, parsed.data.to), (flights) => ({ flights }))
 })
 
+// Unknown API paths get JSON, never the website.
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'not_found' })
+})
+
+// The website itself (static files, sitemap, single-page-app fallback).
+installWeb(app)
+
 app.use((_req, res) => {
   res.status(404).json({ error: 'not_found' })
 })
@@ -106,9 +152,18 @@ app.use((err: unknown, _req: express.Request, res: express.Response, _next: expr
   res.status(500).json({ error: 'internal_error' })
 })
 
-app.listen(config.PORT, () => {
+const server = app.listen(config.PORT, () => {
   console.log(
-    `AEROVIEW API on :${config.PORT} | OpenSky: ${config.openskyAuthed ? 'authenticated' : 'anonymous (slow polling)'} | schedules: ${config.scheduleEnabled ? 'on' : 'off'}`,
+    `AEROVIEW on :${config.PORT} | OpenSky: ${config.openskyAuthed ? 'authenticated' : 'anonymous (slow polling)'} | schedules: ${config.scheduleEnabled ? 'on' : 'off'} | CSP: ${config.CSP_MODE}`,
   )
   startPolling()
 })
+
+// Hosting platforms stop containers with SIGTERM: finish in-flight requests, then exit.
+const shutdown = () => {
+  server.close(() => process.exit(0))
+  setTimeout(() => process.exit(0), 10_000).unref()
+}
+process.on('SIGTERM', shutdown)
+process.on('SIGINT', shutdown)
+process.on('unhandledRejection', (e) => console.error('[server] unhandled rejection', e instanceof Error ? e.message : 'unknown'))

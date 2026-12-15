@@ -3,24 +3,37 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="AEROVIEW: global flight discovery and live tracking on an interactive 3D globe." />
+    <title>AEROVIEW | Live flight tracker on a 3D globe</title>
+    <meta name="description" content="Track every aircraft in the sky on an interactive 3D globe. Search flights by route, airline or flight number, follow them live, and book on the airline's own site." />
     <meta name="theme-color" content="#000000" />
-    <title>AEROVIEW | The world, seen through flight</title>
-    <link rel="preconnect" href="https://cdn.21st.dev" crossorigin />
-    <link
-      rel="preload"
-      as="image"
-      href="https://cdn.21st.dev/assets/mirror/f2/f2fe23d0c6a8406962e4c5ef969e13dc9de3faf37d3e7258a1067173325b254f.jpg"
-      fetchpriority="high"
-    />
+    <link rel="canonical" href="__SITE_URL__/" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="AEROVIEW" />
+    <meta property="og:title" content="AEROVIEW | The world, seen through flight" />
+    <meta property="og:description" content="Every aircraft in the sky on one interactive globe. Search a route, pick a flight, follow it live." />
+    <meta property="og:url" content="__SITE_URL__/" />
+    <meta property="og:image" content="__SITE_URL__/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="AEROVIEW | The world, seen through flight" />
+    <meta name="twitter:description" content="Every aircraft in the sky on one interactive globe. Search a route, pick a flight, follow it live." />
+    <meta name="twitter:image" content="__SITE_URL__/og-image.png" />
+
+    <link rel="preload" as="image" href="/textures/earth-cover.jpg" fetchpriority="high" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <!-- Non-blocking font stylesheet. /font-loader.js turns this preload into a stylesheet; it is a file (not an
+         inline handler) so the Content-Security-Policy can keep scripts locked to our own origin. -->
     <link
       rel="preload"
       as="style"
+      data-font-css
       href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800&display=swap"
-      onload="this.onload=null;this.rel='stylesheet'"
     />
+    <script src="/font-loader.js" defer></script>
     <noscript>
       <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
     </noscript>

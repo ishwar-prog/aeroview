@@ -87,6 +87,9 @@ export default function Landing() {
         </GlassButton>
       </header>
       <ScrollGlobe sections={sections} className="bg-transparent" />
+      <footer className="relative z-30 px-4 pb-6 pt-2 text-center text-[11px] text-mist/60">
+        Live positions: OpenSky Network · Schedules: aviationstack · Airports: OurAirports · Map: Natural Earth · AEROVIEW does not sell tickets
+      </footer>
     </div>
   )
 }

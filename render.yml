@@ -1,0 +1,26 @@
+# Render Blueprint: one always-on web service built from the Dockerfile.
+# The paid Starter plan is used on purpose: free web services go to sleep after 15 minutes without visitors,
+# which would also stop the background poller that keeps live aircraft data fresh.
+services:
+  - type: web
+    name: aeroview
+    runtime: docker
+    plan: starter
+    healthCheckPath: /healthz
+    envVars:
+      - key: TRUST_PROXY
+        value: "1"
+      - key: CSP_MODE
+        value: report-only
+      - key: PUBLIC_URL
+        sync: false # e.g. https://aeroview.onrender.com (or your own domain)
+      - key: OPENSKY_CLIENT_ID
+        sync: false
+      - key: OPENSKY_CLIENT_SECRET
+        sync: false
+      - key: AVIATIONSTACK_KEY
+        sync: false
+      - key: AVIATIONSTACK_BASE
+        value: http://api.aviationstack.com/v1 # switch to https:// once you are on a paid aviationstack plan
+      - key: AVIATIONSTACK_MONTHLY_BUDGET
+        value: "90"
