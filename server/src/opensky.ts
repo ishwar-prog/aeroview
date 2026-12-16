@@ -1,7 +1,7 @@
 import { config } from './config.js'
 
 // One background loop polls OpenSky for the whole world and keeps the result in memory.
-// If OpenSky drops packets from cloud hosting IPs (e.g. Render/AWS), it falls back to adsb.lol hubs.
+// If OpenSky drops packets from cloud hosting IPs (e.g. Render/AWS), it falls back to open ADS-B hubs (adsb.lol, adsb.fi).
 // Every visitor reads that cached snapshot, so upstream usage is constant no matter how many users there are.
 
 export type Row = [icao24: string, callsign: string, lat: number, lng: number, altM: number, velMs: number, track: number, vrMs: number]
@@ -16,7 +16,7 @@ export interface Snapshot {
 const TOKEN_URL = 'https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token'
 const STATES_URL = 'https://opensky-network.org/api/states/all'
 const ANON_POLL_SECONDS = 900 // anonymous = 400 credits/day = 100 worldwide polls/day
-const FALLBACK_POLL_SECONDS = 900 // 5 hubs every 15 min stays well within adsb.lol's 500 req/day keyless limit
+const FALLBACK_POLL_SECONDS = 900 // 5 hubs every 15 min stays well under daily keyless limits
 
 const FALLBACK_HUBS: [number, number][] = [
   [51.47, -0.45],   // Europe (London)
@@ -28,7 +28,7 @@ const FALLBACK_HUBS: [number, number][] = [
 
 let token: { value: string; expiresAt: number } | null = null
 let snapshot: Snapshot | null = null
-let source: 'opensky' | 'adsb.lol' | null = null
+let source: 'opensky' | 'adsb.lol' | 'adsb.fi' | null = null
 let lastError: string | null = null
 let failures = 0
 
@@ -63,6 +63,7 @@ async function getToken(): Promise<string | null> {
 
 const round = (v: number, d: number) => Math.round(v * 10 ** d) / 10 ** d
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 function buildSnapshot(time: number, rows: Row[]): Snapshot {
   const version = String(time)
@@ -103,51 +104,76 @@ interface AdsbAircraft {
   geom_rate?: unknown
 }
 
-async function fetchAdsbLolFallback(): Promise<Snapshot> {
+async function fetchHubFeed(name: 'adsb.lol' | 'adsb.fi', urlForHub: (lat: number, lon: number) => string): Promise<Snapshot> {
   const seen = new Set<string>()
   const rows: Row[] = []
+  const errors: string[] = []
   let nowSec = Math.floor(Date.now() / 1000)
 
-  const results = await Promise.allSettled(
-    FALLBACK_HUBS.map(async ([latHub, lonHub]) => {
-      const res = await fetch(`https://api.adsb.lol/v2/point/${latHub}/${lonHub}/250`, {
+  for (let i = 0; i < FALLBACK_HUBS.length; i++) {
+    if (i > 0) await sleep(1100) // respect 1 req/sec rate limit & avoid burst 429s
+    const [latHub, lonHub] = FALLBACK_HUBS[i]
+    try {
+      const res = await fetch(urlForHub(latHub, lonHub), {
+        headers: { 'User-Agent': 'aeroview-flight-tracker/1.0', Accept: 'application/json' },
         signal: AbortSignal.timeout(12_000),
       })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      return (await res.json()) as { now?: number; ac?: AdsbAircraft[] }
-    }),
-  )
+      if (!res.ok) {
+        errors.push(`HTTP ${res.status}`)
+        // If blocked or rate-limited on the first hub, abort this provider right away.
+        if (i === 0 && (res.status === 403 || res.status === 429)) break
+        continue
+      }
+      const body = (await res.json()) as { now?: number; ac?: AdsbAircraft[] }
+      if (typeof body.now === 'number' && Number.isFinite(body.now)) {
+        nowSec = Math.round(body.now > 1e12 ? body.now / 1000 : body.now)
+      }
+      for (const a of body.ac ?? []) {
+        const hex = typeof a.hex === 'string' ? a.hex.trim().toLowerCase() : ''
+        if (!hex || seen.has(hex)) continue
+        if (typeof a.lat !== 'number' || typeof a.lon !== 'number') continue
+        if (a.alt_baro === 'ground') continue
+        seen.add(hex)
 
-  for (const r of results) {
-    if (r.status !== 'fulfilled') continue
-    const body = r.value
-    if (typeof body.now === 'number' && Number.isFinite(body.now)) {
-      nowSec = Math.round(body.now > 1e12 ? body.now / 1000 : body.now)
-    }
-    for (const a of body.ac ?? []) {
-      const hex = typeof a.hex === 'string' ? a.hex.trim().toLowerCase() : ''
-      if (!hex || seen.has(hex)) continue
-      if (typeof a.lat !== 'number' || typeof a.lon !== 'number') continue
-      if (a.alt_baro === 'ground') continue
-      seen.add(hex)
-
-      const altFt = typeof a.alt_baro === 'number' ? a.alt_baro : num(a.alt_geom)
-      const gsKt = num(a.gs)
-      const vrFpm = typeof a.baro_rate === 'number' ? a.baro_rate : num(a.geom_rate)
-      rows.push([
-        hex,
-        typeof a.flight === 'string' ? a.flight.trim() : '',
-        round(a.lat, 3),
-        round(a.lon, 3),
-        Math.round(altFt * 0.3048),
-        Math.round(gsKt * 0.514444),
-        Math.round(num(a.track)),
-        round(vrFpm * 0.00508, 1),
-      ])
+        const altFt = typeof a.alt_baro === 'number' ? a.alt_baro : num(a.alt_geom)
+        const gsKt = num(a.gs)
+        const vrFpm = typeof a.baro_rate === 'number' ? a.baro_rate : num(a.geom_rate)
+        rows.push([
+          hex,
+          typeof a.flight === 'string' ? a.flight.trim() : '',
+          round(a.lat, 3),
+          round(a.lon, 3),
+          Math.round(altFt * 0.3048),
+          Math.round(gsKt * 0.514444),
+          Math.round(num(a.track)),
+          round(vrFpm * 0.00508, 1),
+        ])
+      }
+    } catch (e) {
+      errors.push(errDetail(e))
+      if (i === 0) break // fast-fail if provider is unreachable from this host
     }
   }
-  if (rows.length === 0) throw new Error('adsb.lol returned 0 aircraft')
+  if (rows.length === 0) {
+    throw new Error(`${name}: ${errors[0] ?? 'returned 0 aircraft'}`)
+  }
   return buildSnapshot(nowSec, rows)
+}
+
+async function fetchFallback(): Promise<{ name: 'adsb.lol' | 'adsb.fi'; snap: Snapshot }> {
+  const providers: Array<{ name: 'adsb.lol' | 'adsb.fi'; url: (lat: number, lon: number) => string }> = [
+    { name: 'adsb.lol', url: (lat, lon) => `https://api.adsb.lol/v2/point/${lat}/${lon}/250` },
+    { name: 'adsb.fi', url: (lat, lon) => `https://opendata.adsb.fi/api/v3/lat/${lat}/lon/${lon}/dist/250` },
+  ]
+  const errs: string[] = []
+  for (const p of providers) {
+    try {
+      return { name: p.name, snap: await fetchHubFeed(p.name, p.url) }
+    } catch (e) {
+      errs.push(errDetail(e))
+    }
+  }
+  throw new Error(errs.join(' | '))
 }
 
 function errDetail(e: unknown): string {
@@ -204,16 +230,18 @@ async function poll(): Promise<number> {
     const openskyErr = tokenErr ? `token: ${tokenErr} | ${stage}: ${detail}` : `${stage}: ${detail}`
     console.error('[opensky]', openskyErr)
 
-    // When OpenSky drops cloud provider IPs, fall back to adsb.lol regional hubs so live flights still work.
+    // When OpenSky drops cloud provider IPs, fall back to adsb.lol / adsb.fi hubs so live flights still work.
     try {
-      snapshot = await fetchAdsbLolFallback()
-      source = 'adsb.lol'
-      lastError = `opensky unavailable (${openskyErr}); using adsb.lol fallback`
-      console.log(`[adsb.lol] ${snapshot.count} airborne aircraft (fallback)`)
+      const { name, snap } = await fetchFallback()
+      snapshot = snap
+      source = name
+      lastError = `opensky unavailable (${openskyErr}); using ${name} fallback`
+      console.log(`[${name}] ${snapshot.count} airborne aircraft (fallback)`)
       return FALLBACK_POLL_SECONDS * 1000
     } catch (fbErr) {
-      lastError = `${openskyErr} | fallback: ${errDetail(fbErr)}`
-      console.error('[adsb.lol]', errDetail(fbErr))
+      const fbMsg = errDetail(fbErr)
+      lastError = `${openskyErr} | fallback: ${fbMsg}`
+      console.error('[fallback]', fbMsg)
       const retrySec = snapshot ? Math.min(base * 2 ** failures, 900) : Math.min(15 * 2 ** (failures - 1), 300)
       return retrySec * 1000
     }
