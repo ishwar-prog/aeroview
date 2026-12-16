@@ -1,4 +1,7 @@
+import dns from 'node:dns'
 import compression from 'compression'
+
+dns.setDefaultResultOrder('ipv4first')
 import cors from 'cors'
 import express from 'express'
 import rateLimit from 'express-rate-limit'

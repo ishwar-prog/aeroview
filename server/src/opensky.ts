@@ -74,12 +74,31 @@ function normalise(time: number, states: unknown[][]): Snapshot {
   return { version, time, fetchedAt, count: rows.length, json: JSON.stringify({ version, time, fetchedAt, count: rows.length, a: rows }) }
 }
 
+function errDetail(e: unknown): string {
+  if (!(e instanceof Error)) return 'unknown error'
+  const cause = (e as { cause?: unknown }).cause
+  if (cause && typeof cause === 'object') {
+    const c = cause as { code?: unknown; message?: unknown }
+    const parts = [typeof c.code === 'string' ? c.code : '', typeof c.message === 'string' ? c.message : ''].filter(Boolean)
+    if (parts.length) return `${e.message} (${parts.join(': ')})`
+  }
+  return e.message
+}
+
 // Returns how long to wait before the next poll.
 async function poll(): Promise<number> {
   const base = config.openskyAuthed ? config.OPENSKY_POLL_SECONDS : Math.max(config.OPENSKY_POLL_SECONDS, ANON_POLL_SECONDS)
   let stage = 'token'
+  let tokenErr: string | null = null
   try {
-    const t = await getToken()
+    let t: string | null = null
+    try {
+      t = await getToken()
+    } catch (e) {
+      // If OpenSky's auth server is unreachable, try anonymous /states/all before giving up.
+      tokenErr = errDetail(e)
+      console.warn('[opensky] token:', tokenErr)
+    }
     stage = 'states'
     const res = await fetch(STATES_URL, {
       headers: t ? { Authorization: `Bearer ${t}` } : {},
@@ -100,12 +119,12 @@ async function poll(): Promise<number> {
     snapshot = normalise(body.time, body.states ?? [])
     lastError = null
     failures = 0
-    console.log(`[opensky] ${snapshot.count} airborne aircraft`)
-    return base * 1000
+    console.log(`[opensky] ${snapshot.count} airborne aircraft${t ? '' : ' (anonymous)'}`)
+    return (t ? base : Math.max(base, ANON_POLL_SECONDS)) * 1000
   } catch (e) {
     failures++
-    const msg = e instanceof Error ? e.message : 'unknown error'
-    lastError = `${stage}: ${msg}`
+    const detail = errDetail(e)
+    lastError = tokenErr ? `token: ${tokenErr} | ${stage}: ${detail}` : `${stage}: ${detail}`
     console.error('[opensky]', lastError)
     const retrySec = snapshot ? Math.min(base * 2 ** failures, 900) : Math.min(15 * 2 ** (failures - 1), 300)
     return retrySec * 1000
