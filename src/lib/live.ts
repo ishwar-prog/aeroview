@@ -45,6 +45,7 @@ export function useLiveAircraft(pollMs = 30_000): LiveState {
     let alive = true
     let timer = 0
     let etag: string | null = null
+    let warmingTries = 0
     let ctrl = new AbortController()
 
     const tick = async () => {
@@ -55,8 +56,13 @@ export function useLiveAircraft(pollMs = 30_000): LiveState {
           signal: ctrl.signal,
         })
         if (res.status === 503) {
-          next = 5_000 // server is still warming up its first snapshot
+          warmingTries++
+          next = warmingTries === 1 ? 5_000 : warmingTries === 2 ? 15_000 : pollMs
+          if (warmingTries >= 2) {
+            setState((s) => (s.snapshot ? s : { status: 'offline', snapshot: null }))
+          }
         } else if (res.ok) {
+          warmingTries = 0
           etag = res.headers.get('etag')
           setState({ status: 'live', snapshot: parse(await res.json()) })
         } else if (res.status !== 304) {

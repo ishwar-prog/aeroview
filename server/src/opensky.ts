@@ -40,7 +40,7 @@ async function getToken(): Promise<string | null> {
       client_id: config.OPENSKY_CLIENT_ID!,
       client_secret: config.OPENSKY_CLIENT_SECRET!,
     }),
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(20_000),
   })
   if (!res.ok) throw new Error(`token request failed (${res.status})`)
   const j = (await res.json()) as { access_token: string; expires_in?: number }
@@ -77,11 +77,13 @@ function normalise(time: number, states: unknown[][]): Snapshot {
 // Returns how long to wait before the next poll.
 async function poll(): Promise<number> {
   const base = config.openskyAuthed ? config.OPENSKY_POLL_SECONDS : Math.max(config.OPENSKY_POLL_SECONDS, ANON_POLL_SECONDS)
+  let stage = 'token'
   try {
     const t = await getToken()
+    stage = 'states'
     const res = await fetch(STATES_URL, {
       headers: t ? { Authorization: `Bearer ${t}` } : {},
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(45_000),
     })
     if (res.status === 401 && t) {
       token = null // expired or revoked: fetch a fresh one on the next loop
@@ -102,9 +104,11 @@ async function poll(): Promise<number> {
     return base * 1000
   } catch (e) {
     failures++
-    lastError = e instanceof Error ? e.message : 'unknown error'
+    const msg = e instanceof Error ? e.message : 'unknown error'
+    lastError = `${stage}: ${msg}`
     console.error('[opensky]', lastError)
-    return Math.min(base * 2 ** failures, 900) * 1000 // exponential backoff, capped at 15 min
+    const retrySec = snapshot ? Math.min(base * 2 ** failures, 900) : Math.min(15 * 2 ** (failures - 1), 300)
+    return retrySec * 1000
   }
 }
 
